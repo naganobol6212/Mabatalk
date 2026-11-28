@@ -232,14 +232,16 @@ test("つないだ時: 結果が届く前の tick で確認が時間切れにな
   assert.equal(d.highlighted, "a")
   d.deliver(late, t + 8010)
   assert.deepEqual(d.events.at(-1), { type: "discard", reason: "generation" })
-  assert.equal(d.phase, "open")
+  assert.equal(d.phase, "arming", "画面が変わったので、新しい画面で開眼を確かめ直すまで準備中")
   assert.equal(d.count("confirmed"), 0)
   assert.equal(d.count("select"), 1, "決定は、最初に「a」を選んだ 1 回だけ")
 })
 
 // 上の列の続き。前の画面の「はい」に向けて閉じた目が、時間切れのあとも閉じたままの時。
-// 決まり（blink_switch）: 画面の世代が変わったあとは、新しい画面で開眼を見るまで閉眼の始まりを受け付けない。
+// 決まり（blink_switch）: 画面の世代が変わったら準備中へ戻り、新しい画面で開眼が 300ms 続くまで
+// 閉眼の始まりを受け付けず、スキャンの時計も進めない（phase が open ＝ 今の画面で開眼を確かめ済み）。
 // これが無いと、新しい画面で最初に届いた閉眼フレームから数え直され、同じ 1 回のまばたきが先頭の「a」の決定になる。
+// また、閉じたままの目でスキャンが進み、開けた時にどこまで進んだか分からなくなる。
 test("つないだ時: 時間切れで画面が切り替わる前から閉じていた目は、新しい画面の項目の決定にならない", () => {
   const d = driver()
   const t = confirmingA(d)
@@ -255,20 +257,140 @@ test("つないだ時: 時間切れで画面が切り替わる前から閉じて
   assert.equal(d.mode, "scanning")
 })
 
-test("つないだ時: 画面が切り替わる前から閉じていた目を一度開ければ、そのあとの長いまばたきは新しい画面の項目の決定になる", () => {
-  const d = driver()
+// 確認の「はい」が光っている時に閉じた目を撮り、その結果が届く前の tick で時間切れになって先頭の「a」へ戻る。
+// 戻った時刻（t+8000）を返す。
+function timedOutWhileClosing(d) {
   const t = confirmingA(d)
   d.run(t + FRAME_MS, t + 7950, OPEN)
   const late = d.capture(t + 7990, CLOSED)
   d.tick(t + 8000)
   d.deliver(late, t + 8010)
-  d.run(t + 8040, t + 8790, CLOSED)
-  // 開けて（t+8840〜）、もう一度 800ms 閉じて開ける
-  d.run(t + 8840, t + 8990, OPEN)
-  d.run(t + 9040, t + 9840, CLOSED)
-  d.frame(t + 9890, OPEN)
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.highlighted, "a")
+  return t + 8000
+}
+
+test("つないだ時: 画面が切り替わる前から閉じていた目を 150ms だけ開けて閉じ直しても、長いまばたきは受け付けない", () => {
+  const d = driver()
+  const at = timedOutWhileClosing(d)
+  d.run(at + 40, at + 790, CLOSED)
+  // 開けて（+840〜+990 の 150ms）、もう一度 800ms 閉じて開ける
+  d.run(at + 840, at + 990, OPEN)
+  d.run(at + 1040, at + 1840, CLOSED)
+  d.frame(at + 1890, OPEN)
+  assert.equal(d.phase, "arming")
+  assert.equal(d.count("holdReached"), 1, "合図の音も、最初に「a」を選んだ 1 回だけ")
+  assert.equal(d.count("select"), 1)
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.highlighted, "a")
+})
+
+test("つないだ時: 画面が切り替わる前から閉じていた目を 300ms 開ければ、そのあとの長いまばたきは新しい画面の項目の決定になる", () => {
+  const d = driver()
+  const at = timedOutWhileClosing(d)
+  d.run(at + 40, at + 790, CLOSED)
+  // 開けて（+840〜+1140 の 300ms）開眼を確かめ、もう一度 800ms 閉じて開ける
+  d.run(at + 840, at + 1140, OPEN)
+  assert.equal(d.phase, "open")
+  d.run(at + 1190, at + 1990, CLOSED)
+  d.frame(at + 2040, OPEN)
   assert.equal(d.count("select"), 2)
+  assert.deepEqual(d.last("select"), { type: "select", key: "a" })
   assert.deepEqual(d.last("confirmStarted"), { type: "confirmStarted", key: "a" })
+})
+
+const counts = (d, types) => Object.fromEntries(types.map((type) => [type, d.count(type)]))
+
+test("つないだ時: 確認の時間切れをまたいで 5 秒閉じたままでも、先頭の「a」のまま進まない。開けて 300ms で開眼を確かめてから、「a」の 3000ms をまるごと数える", () => {
+  const d = driver()
+  const at = timedOutWhileClosing(d)
+  const types = ["highlight", "select", "holdReached", "rest"]
+  const before = counts(d, types)
+  d.run(at + 40, at + 5040, CLOSED)
+  assert.equal(d.phase, "arming")
+  assert.equal(d.highlighted, "a", "閉じている間はスキャンの時計が止まる")
+  assert.deepEqual(counts(d, types), before, "光る項目は変わらず、決定・合図・休憩も出ない")
+  // 開ける。300ms 続いて開眼になり、そこから「a」の持ち時間 3000ms をまるごと数える
+  const openAt = at + 5090
+  d.run(openAt, openAt + 250, OPEN)
+  assert.equal(d.phase, "arming")
+  d.frame(openAt + 300, OPEN)
+  assert.equal(d.phase, "open")
+  d.run(openAt + 350, openAt + 3250, OPEN)
+  assert.equal(d.highlighted, "a", "開けてから 3250ms はまだ「a」")
+  d.frame(openAt + 3300, OPEN)
+  assert.equal(d.highlighted, "b", "開けてから 3300ms（開眼を確かめて 3000ms）で「b」")
+  assert.equal(d.count("select"), before.select)
+})
+
+test("つないだ時: 同じ画面で「b」の残り 500ms から 6 秒閉じても「b」のまま（合図 1 回・休憩 1 回・決定 0 回）。開けて 300ms 後から残りの 500ms を数えて「c」へ移る", () => {
+  const d = driver()
+  d.run(0, 300, OPEN)
+  const bAt = d.openUntil(350, () => d.highlighted === "b")
+  // 「b」は 2000ms。1500ms 開けて、残り 500ms で閉じる（5 秒で休憩になる）
+  d.run(bAt + FRAME_MS, bAt + 1500, OPEN)
+  d.run(bAt + 1550, bAt + 7550, CLOSED)
+  assert.equal(d.phase, "rest")
+  assert.equal(d.highlighted, "b")
+  assert.deepEqual(counts(d, ["holdReached", "rest", "select"]), { holdReached: 1, rest: 1, select: 0 })
+  const openAt = bAt + 7600
+  d.run(openAt, openAt + 250, OPEN)
+  assert.equal(d.phase, "arming")
+  d.frame(openAt + 300, OPEN)
+  assert.equal(d.phase, "open")
+  d.run(openAt + 350, openAt + 750, OPEN)
+  assert.equal(d.highlighted, "b", "残り時間は保ったまま（数え直さない・減らさない）")
+  d.frame(openAt + 800, OPEN)
+  assert.equal(d.highlighted, "c")
+  assert.equal(d.count("select"), 0)
+})
+
+test("つないだ時: 自動休止に切り替わる前から閉じていた目は、閉じたままでも休止を解かない。開けて 300ms たってからの長いまばたきで戻る", () => {
+  const d = driver()
+  d.run(0, 300, OPEN)
+  const lastAt = d.openUntil(350, () => d.highlighted === "pause" && d.count("highlight") === 11)
+  d.run(lastAt + FRAME_MS, lastAt + 1950, OPEN)
+  // 3 周目の最後の項目の残り 50ms で閉じた目を撮ったが、結果が届く前の tick で自動休止になる
+  const late = d.capture(lastAt + 1990, CLOSED)
+  d.tick(lastAt + 2000)
+  assert.deepEqual(d.last("paused"), { type: "paused", reason: "idle" })
+  d.deliver(late, lastAt + 2010)
+  d.run(lastAt + 2040, lastAt + 8040, CLOSED)
+  assert.equal(d.phase, "arming")
+  assert.equal(d.mode, "paused")
+  assert.equal(d.count("holdReached"), 0)
+  assert.equal(d.count("resumed"), 0)
+  // 開けて 300ms で開眼を確かめ、長いまばたきで戻る
+  const openAt = lastAt + 8090
+  d.run(openAt, openAt + 300, OPEN)
+  assert.equal(d.phase, "open")
+  d.run(openAt + 350, openAt + 1150, CLOSED)
+  d.frame(openAt + 1200, OPEN)
+  assert.equal(d.count("resumed"), 1)
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.highlighted, "a")
+})
+
+test("つないだ時: 結果が 150〜250ms おくれて届く時、目を開けたままの確認の時間切れのあと、先頭の「a」は開眼 300ms を確かめてから 3000ms 光る", () => {
+  const d = driver()
+  const t = confirmingA(d)
+  let timeoutAt = null
+  let openAt = null
+  let bAt = null
+  for (let now = t + FRAME_MS; bAt === null && now <= t + 20000; now += FRAME_MS) {
+    d.beat(now, OPEN, latencyAt(now))
+    if (timeoutAt === null && d.count("confirmCancelled") === 1) timeoutAt = now
+    // 時間切れの tick の時点では、まだ前の画面の開眼のまま。次の入力で世代の変わり目を知って準備中へ移る
+    if (timeoutAt !== null && now > timeoutAt && openAt === null && d.phase === "open") openAt = now
+    if (timeoutAt !== null && d.highlighted === "b") bAt = now
+  }
+  assert.deepEqual(d.last("confirmCancelled"), { type: "confirmCancelled", reason: "timeout" })
+  // 時間切れのあと、新しい画面で撮った開眼が届き、300ms 続いて開眼になる（届くまでの遅れ 150〜250ms ぶん後ろへずれる）
+  assert.ok(openAt - timeoutAt >= 150 + 300, `時間切れから開眼まで ${openAt - timeoutAt}ms`)
+  assert.equal(bAt - openAt, 3000, "開眼を確かめてから「a」の 3000ms をまるごと数える")
+  // 上限: 遅れ 250 + 開眼の確認 300 + 「a」3000 + 1 コマ 50 = 3600ms
+  assert.ok(bAt - timeoutAt <= 3600, `時間切れから「b」まで ${bAt - timeoutAt}ms`)
+  assert.equal(d.count("select"), 1, "決定は、最初に「a」を選んだ 1 回だけ")
 })
 
 test("つないだ時: フレームが届かなくなって 500ms たつと準備中へ戻ってスキャンが止まり、開眼を確かめ直すと残り時間から再開する", () => {

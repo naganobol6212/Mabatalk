@@ -630,11 +630,11 @@ test("入力の状態オブジェクトを書き換えない", () => {
   assert.equal(result.state.phase, "arming")
 })
 
-test("画面の世代が変わったあとは、新しい世代で開眼を見るまで、閉じた目を閉じ始めとして受け付けない", () => {
+test("画面の世代が変わったあとは、新しい世代で開眼を確かめるまで（準備中）、閉じた目を閉じ始めとして受け付けない", () => {
   const d = opened()
   // 開眼のまま画面が切り替わり（世代 0 → 1）、新しい画面の最初のフレームからもう閉じている
   d.run(350, 1150, CLOSED, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
-  assert.equal(d.phase, "open")
+  assert.equal(d.phase, "arming", "開眼だったが、新しい画面ではまだ開眼を確かめていない")
   d.feed(1200, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
   assert.deepEqual(d.events, [])
 })
@@ -647,11 +647,18 @@ test("画面の世代が変わったあと、しきい値のあいだの目は�
   assert.deepEqual(d.events, [])
 })
 
-test("画面の世代が変わったあと、新しい世代で開眼を 1 フレーム見れば、次の長いまばたきはその画面の項目の決定になる", () => {
+test("画面の世代が変わったあと、新しい世代で開眼が 300ms 続けば、次の長いまばたきはその画面の項目の決定になる（1 フレームでは足りない）", () => {
   const d = opened()
   d.feed(350, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
   d.run(400, 1200, CLOSED, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
   d.feed(1250, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
+  assert.equal(d.count("holdReached"), 0, "開眼 1 フレームのあとの閉眼は、閉じ始めとして受け付けない")
+  assert.equal(d.count("select"), 0)
+  // 1250ms から開眼が 300ms 続いて（1550ms）開眼になる。そのあとの長いまばたきは決定になる
+  d.run(1300, 1550, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
+  assert.equal(d.phase, "open")
+  d.run(1600, 2400, CLOSED, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
+  d.feed(2450, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
   assert.deepEqual(d.last("select"), { type: "select", key: "B" })
   assert.equal(d.count("select"), 1)
 })
@@ -663,4 +670,101 @@ test("見張りの tick で世代の変わり目を知った時も、新しい�
   d.feed(1200, OPEN, { generation: 1, currentGeneration: 1, highlightedKey: "B" })
   assert.equal(d.count("select"), 0)
   assert.equal(d.count("holdReached"), 0)
+})
+
+// 世代の決まり（phase が open ＝ 今の画面で開眼を確かめ済み）を、世代が変わった時の phase ごとに確かめる。
+// 開眼・準備中なら準備中へ戻して数え直す。安定待ち・休憩・顔なしはそのまま（それぞれの道で開眼を確かめる）。
+const NEXT_SCREEN = { generation: 1, currentGeneration: 1, highlightedKey: "B" }
+
+test("開眼中に画面の世代が変わったら準備中へ戻る。閉じた目が 5 秒を超えて続いても、閉眼中・休憩にならず、合図も出ない", () => {
+  const d = opened()
+  d.run(350, 6400, CLOSED, NEXT_SCREEN)
+  assert.equal(d.phase, "arming")
+  assert.equal(d.count("holdReached"), 0)
+  assert.equal(d.count("rest"), 0)
+  assert.deepEqual(d.events, [])
+})
+
+test("見張りの tick で世代の変わり目を知った時も、開眼なら準備中へ戻る（取り消すものが無いのでイベントは出ない）", () => {
+  const d = opened()
+  assert.deepEqual(d.tick(320, 1), [])
+  assert.equal(d.phase, "arming")
+})
+
+test("世代が変わって準備中へ戻ったあと、開いた目が 300ms 続いて初めて開眼になる（250ms ではまだ準備中）", () => {
+  const d = opened()
+  d.run(350, 1150, CLOSED, NEXT_SCREEN)
+  d.run(1200, 1450, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming", "開いてから 250ms")
+  d.feed(1500, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "open", "開いてから 300ms")
+})
+
+test("世代が変わって準備中へ戻ったあと、開眼の途中で閉じる・しきい値のあいだになると、開眼の確認は数え直しになる", () => {
+  const d = opened()
+  d.run(350, 750, CLOSED, NEXT_SCREEN)
+  d.run(800, 1000, OPEN, NEXT_SCREEN)
+  d.feed(1050, CLOSED, NEXT_SCREEN)
+  d.run(1100, 1350, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming", "閉じたので 1100ms から数え直し（250ms）")
+  d.feed(1400, BETWEEN, NEXT_SCREEN)
+  d.run(1450, 1700, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming", "しきい値のあいだも開いた証拠にしないので 1450ms から数え直し（250ms）")
+  d.feed(1750, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "open")
+})
+
+test("安定待ちの時に画面の世代が変わっても安定待ちのまま。決定から 800ms たって開眼を見るまで開眼にならない（300ms に縮まない）", () => {
+  const d = opened()
+  d.run(350, 1150, CLOSED)
+  d.feed(1200, OPEN)
+  assert.equal(d.phase, "refractory")
+  // 決定で画面が確認に移り、世代が 0 → 1 になった。開眼が 300ms 続いても（1250〜1550ms）まだ安定待ち
+  d.run(1250, 1950, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "refractory")
+  d.feed(2000, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "open")
+  assert.equal(d.count("cancel"), 0)
+})
+
+test("準備中に画面の世代が変わったら、前の世代で数えた開眼を使わず数え直す", () => {
+  const d = driver()
+  d.run(0, 250, OPEN)
+  assert.equal(d.phase, "arming")
+  // 前の世代の 0〜250ms を数えに入れると、300ms のフレームで開眼になってしまう
+  d.run(300, 550, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming", "新しい世代の 300ms から数えて 250ms")
+  d.feed(600, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "open")
+  assert.deepEqual(d.events, [])
+})
+
+test("顔なしの時に画面の世代が変わっても顔なしのまま。顔が映ると準備中から始める", () => {
+  const d = opened()
+  d.run(350, 700, null, { faceDetected: false, face: null })
+  assert.equal(d.phase, "noface")
+  assert.deepEqual(d.tick(750, 1), [])
+  assert.equal(d.phase, "noface")
+  d.feed(800, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming")
+})
+
+test("休憩の時に画面の世代が変わっても休憩のまま。目が開くと準備中から始める", () => {
+  const d = opened()
+  d.run(350, 5350, CLOSED)
+  assert.equal(d.phase, "rest")
+  assert.deepEqual(d.feed(5400, CLOSED, NEXT_SCREEN), [])
+  assert.equal(d.phase, "rest")
+  d.feed(5450, OPEN, NEXT_SCREEN)
+  assert.equal(d.phase, "arming")
+  assert.equal(d.count("select"), 0)
+})
+
+test("最初の入力（まだ世代を知らない）は世代の変わり目として扱わない（取り消しを出さず、顔なしから始める）", () => {
+  const first = driver()
+  assert.deepEqual(first.tick(0, 5), [])
+  assert.equal(first.phase, "noface")
+  const framed = driver()
+  assert.deepEqual(framed.feed(0, OPEN, { generation: 5, currentGeneration: 5 }), [])
+  assert.equal(framed.phase, "arming")
 })
