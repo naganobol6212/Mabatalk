@@ -4,6 +4,9 @@
 // phase（state.phase で読める）:
 //   noface 顔なし / arming 準備中 / open 開眼 / closing 閉眼中 /
 //   ready 決定待ち / refractory 安定待ち / rest 休憩
+// 決まり: open は「今の画面で開眼を確かめ済み」の時だけ。スキャンの時計は open の時だけ進む（scan_sequencer）。
+// open に戻る道は 3 つだけ: 閉眼中に保持時間の前に開いた / 安定待ちが明けて開眼を見た / 準備中に開眼が armingMs 続いた。
+// 世代の変わり目・顔が戻った・休憩から目が開いた・顔の急変・見張り（watchdog）は、どれも準備中を通る。
 //
 // 入力:
 //   { type: "frame", now, currentGeneration, frame }  推論結果が1つ届いた
@@ -26,8 +29,10 @@
 //               invalidSeq（seq が整数でない）
 //
 // 世代の決まり: currentGeneration が前の入力から変わったら（画面が切り替わったら）、
-// 保持の途中の候補は取り消し、新しい世代のフレームで開眼を 1 度見るまで閉じ始めを受け付けない。
-// 前の画面に向けて閉じた目が、新しい画面の項目の決定になるのを防ぐ。
+// 開眼を確かめ直す。開眼・準備中・閉眼中・決定待ちは準備中へ戻し（保持の途中の候補は取り消す）、
+// 新しい世代のフレームで開眼が armingMs 続くまで、閉じ始めを受け付けず、スキャンの時計も止める。
+// 前の画面に向けて閉じた目が、新しい画面の項目の決定になるのを防ぎ、
+// 閉じたままの目でスキャンが進んで、開けた時にどこにいるか分からなくなるのを防ぐ。
 //
 // 時計の決まり: now と capturedAt は同じ単調な時計（performance.now()）の値で、capturedAt ≦ now。
 // 別の基準の時計（Worker 側の performance.now() など）で capturedAt を作り直さないこと。
@@ -48,7 +53,6 @@ export function createBlinkSwitch() {
     phase: "noface",
     candidateKey: null,
     generation: null,
-    awaitingOpen: false,
     since: null,
     unusableSince: null,
     lastSeq: null,
@@ -106,19 +110,21 @@ function toNoFace(state, events) {
   return { ...state, phase: "noface", candidateKey: null, since: null, unusableSince: null, lastFace: null }
 }
 
-// 画面の世代が変わったら、前の画面で固定した候補は持ち越さない。
-// 前の画面から閉じたままの目も持ち越さない: 新しい世代で開眼を 1 度見るまで（awaitingOpen）、
-// 閉じた目を閉じ始めとして受け付けない。phase は変えないので、開眼ならスキャンの時計は進む。
+// 画面の世代が変わったら、前の画面で確かめた開眼・数えた開眼・固定した候補・数えた保持時間を持ち越さない。
+// 開眼・準備中・閉眼中・決定待ちは準備中へ戻し、開眼の確認を数え直す（閉眼中・決定待ちは候補を取り消す）。
+// 前の画面から閉じたままの目は、開眼が armingMs 続くまで閉じ始めにならず、スキャンの時計も止まる。
+// スキャンの残り時間は scan_sequencer が持っていて、ここでは触らない（閉じている間は減らず、開眼を確かめてから続く）。
 //
-// 限界（PR3b でカメラをつなぐ前に直す）: awaitingOpen のあいだも phase は "open" のままなので、
-// 前の画面から目を閉じ続けている（まだ開眼を確かめられていない）時も、スキャンの時計は進んでしまう。
-// 「開眼を確かめられていない時は時計を止める」には、準備中（arming）へ戻すか、受け付けられないことを
-// 別の形で呼び出し側へ伝える必要がある。PR2 の入力はキー（key_switch）で、この判定は画面につないでいない。
+// そのままにする phase:
+//   安定待ち … 決定から refractoryMs たって開眼を見るまで open にならない（準備中にすると armingMs に縮む）
+//   休憩・顔なし … 目が開く・顔が映ると準備中へ行くので、もう開眼の確認を通る
+//   最初の入力（まだ世代を知らない）… 変わり目ではない
 function syncGeneration(state, currentGeneration, events) {
   if (state.generation === currentGeneration) return state
-  const synced = { ...state, generation: currentGeneration, awaitingOpen: state.generation !== null }
-  const holding = state.phase === "closing" || state.phase === "ready"
-  return holding && state.generation !== null ? toArming(synced, "generationChanged", events) : synced
+  const synced = { ...state, generation: currentGeneration }
+  const { phase } = state
+  const recheck = phase === "open" || phase === "arming" || phase === "closing" || phase === "ready"
+  return recheck && state.generation !== null ? toArming(synced, "generationChanged", events) : synced
 }
 
 function watch(state, now, events) {
@@ -154,7 +160,7 @@ function acceptFrame(state, { now, frame }, settings, events) {
   // 顔が戻ったフレームでも猶予の期限を確かめる。使えないフレームが来た時だけ確かめると、
   // 猶予を過ぎてから戻った顔が、開眼の確認（準備中）を通らずにそのまま続いてしまう。
   if (graceExpired(next, t, settings)) next = toNoFace(next, events)
-  next = { ...next, lastFace: frame.face, unusableSince: null, awaitingOpen: next.awaitingOpen && eye !== "open" }
+  next = { ...next, lastFace: frame.face, unusableSince: null }
   return onEye[next.phase](next, eye, t, frame, settings, events)
 }
 
@@ -204,7 +210,7 @@ const onEye = {
   },
 
   open(state, eye, t, frame) {
-    if (eye !== "closed" || state.awaitingOpen) return state
+    if (eye !== "closed") return state
     return { ...state, phase: "closing", candidateKey: frame.highlightedKey ?? null, since: t }
   },
 
