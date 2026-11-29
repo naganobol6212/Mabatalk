@@ -1,17 +1,38 @@
 import { Controller } from "@hotwired/stimulus"
 import { FIXED } from "../blink/config.js"
+import { createBlinkSource } from "../blink/blink_source.js"
+import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
-import { createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
+import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
 
 // まばたきスキャン画面。状態の進め方は blink/scan_session.js（DOM なし）に任せ、
 // ここは「入力を渡す・時計を回す・記録を送る・画面に出す」だけをする。
 //
-// 入力源: PR2 はキーとタップ（blink/key_switch.js）。入力源の結果 { now, phase, events } を
-// deliver() に渡せば同じ選択処理に入るので、PR3b のカメラ（blink_switch）も同じ口につなぐ。
+// 入力源（スキャンの時計を進めるのは、同時にどちらか 1 つだけ。入れ替える時は新しく作るか reset してから使う）:
+//   キー・タップだけ … blink/key_switch.js の createKeySource。カメラを使っていない時（カメラのコントローラが無い今は、いつもこれ）
+//   カメラ中         … blink/blink_source.js の createBlinkSource。時計はまばたき判定が持ち、キー・タップは決定だけを足す
+//                      （両方を同じ口に流すと、キーの開眼が続いた区間だけ時計が進み、閉じたままの目でスキャンが進む）
+// どちらの結果も deliver() に渡せば、同じ選択処理（scan_session の switch）に入る。
+// 入力源へは、いつも今の画面の世代（scanView の generation）を渡す（キーの入力源は使わない。渡さないと世代の変わり目を知れない）。
+// 50ms の tick（syncClock）は 1 本だけ。カメラ中は、その tick がまばたき判定の見張りにもなる（見張りは tick の時だけ働く）。
+//
+// カメラとのやりとり。カメラのコントローラとは直接呼び合わず、document まで届くイベントでやりとりする:
+//   受け取る camera-switch:status { status, calibration }
+//       カメラの状態（scan_session の CAMERA_STATUSES）。starting（準備中）/ running（結果が届き始めた）/ off（使わない）。
+//       starting・running の時、調整結果（calibration）から設定が作れたら（settingsFromCalibration が ok）カメラ中にする。
+//       calibration を省いた時は、前に受け取ったものを使う
+//   受け取る camera-switch:frame { frame }
+//       推論の結果 1 つ（blink_switch の frame。撮る時に、下の札を付けておく）。now は受け取った時の performance.now()（tick と同じ時計）
+//   知らせる scan:tag { generation, highlightedKey }
+//       撮る時にフレームへ付ける札（blink_source の tag）。カメラ中だけ、変わるたびに、状態を進めた直後に同期で知らせる。
+//       reset で入力の回が進むと札が変わるので、知らせ直す（古い札の結果は捨てられる）。カメラの状態を受け取った時も知らせ直す
 const TICK_MS = 50
 const CONTROLS = "a[href], button, input, select, textarea, summary, [contenteditable]:not([contenteditable='false']), [role='button']"
 const SCANNING_SCREENS = ["scanning", "confirming", "paused"]
-const IDLE_VIEW = { screen: "idle", highlightedKey: null, pendingKey: null, done: null, haltReason: null, failures: 0 }
+const IDLE_VIEW = {
+  screen: "idle", highlightedKey: null, pendingKey: null, done: null, haltReason: null, failures: 0,
+  eyePhase: null, generation: null, wait: null
+}
 
 export default class extends Controller {
   static targets = [
@@ -23,6 +44,7 @@ export default class extends Controller {
 
   connect() {
     this.session = null
+    this.camera = { status: "off", calibration: null }
     this.render()
   }
 
@@ -88,17 +110,31 @@ export default class extends Controller {
     this.press()
   }
 
+  // カメラの状態が変わった（camera-switch:status）。スキャン画面の状態ができる前に届いた分は、開始した時に使う
+  cameraChanged({ detail }) {
+    if (!CAMERA_STATUSES.includes(detail?.status)) return
+    this.camera = { status: detail.status, calibration: detail.calibration ?? this.camera.calibration }
+    this.tagged = null
+    this.useSource()
+  }
+
+  // 推論の結果が届いた（camera-switch:frame）。カメラ中でなければ使わない
+  frame({ detail }) {
+    if (!this.session || this.source !== this.blinkSource) return
+    this.deliver(this.source.frame(performance.now(), detail?.frame, this.view.generation))
+  }
+
   // 入力源の結果を、選択処理へ渡す口
   deliver(result) {
     this.apply({ type: "switch", ...result })
   }
 
   press() {
-    if (this.session) this.deliver(this.source.press(performance.now(), this.view.highlightedKey))
+    if (this.session) this.deliver(this.source.press(performance.now(), this.view.highlightedKey, this.view.generation))
   }
 
   tick() {
-    this.deliver(this.source.tick(performance.now()))
+    this.deliver(this.source.tick(performance.now(), this.view.generation))
   }
 
   get view() {
@@ -106,12 +142,31 @@ export default class extends Controller {
   }
 
   prepare() {
-    const settings = timingSettings(this.readSettings())
+    // 時間の設定。まばたき入力の設定（調整結果から作る）にも、同じ値を上書きとして使う
+    this.timing = timingSettings(this.readSettings())
     const items = this.itemTargets.map(({ dataset }) => ({ key: dataset.key, kind: dataset.kind }))
-    const created = createScanSession({ items, settings, newSubmissionId: () => crypto.randomUUID() })
+    const created = createScanSession({ items, settings: this.timing, newSubmissionId: () => crypto.randomUUID() })
     if (!created.ok) return
     this.session = created.state
-    this.source = createKeySource(settings)
+    this.keySource = createKeySource(this.timing)
+    this.blinkSource = null
+    this.source = this.keySource
+    this.useSource()
+  }
+
+  // カメラの状態に合わせて、時計を進める入力源を選ぶ。キー・タップだけからカメラ中に入る時は、
+  // 調整結果から作った設定で新しく作る。カメラ中から戻る時は、キーの入力源を reset して使う
+  useSource() {
+    if (!this.session) return
+    const blink = this.camera.status === "off" ? { ok: false } : settingsFromCalibration(this.camera.calibration, this.timing)
+    if (blink.ok && this.source !== this.blinkSource) {
+      this.blinkSource = createBlinkSource(blink.settings)
+      this.source = this.blinkSource
+    } else if (!blink.ok && this.source !== this.keySource) {
+      this.keySource.reset()
+      this.source = this.keySource
+    }
+    this.apply({ type: "camera", status: blink.ok ? this.camera.status : "off" })
   }
 
   readSettings() {
@@ -133,6 +188,17 @@ export default class extends Controller {
     }
     this.syncClock()
     this.render()
+    this.notifyTag()
+  }
+
+  // 撮る時の札が変わったら、カメラへ知らせる（カメラ中だけ）。状態を進めた直後に、同期で知らせる
+  notifyTag() {
+    if (this.source !== this.blinkSource) return
+    const view = this.view
+    const tag = this.source.tag(view.generation, view.highlightedKey)
+    if (tag.generation === this.tagged?.generation && tag.highlightedKey === this.tagged?.highlightedKey) return
+    this.tagged = tag
+    this.dispatch("tag", { detail: tag })
   }
 
   // 時計（50ms ごとの tick）は、スキャン中と完了表示のあいだだけ回す

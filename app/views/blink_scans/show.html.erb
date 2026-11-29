@@ -21,11 +21,12 @@
       <% end %>
 
       <%# 時間の設定は data-scan-settings-value（JSON）で上書きできる。ふだんは付けない（system spec が短くするのに使う） %>
+      <%# camera-switch:* はカメラのコントローラ（まだ無い）から届くイベント。届くまではキー・タップだけで動く %>
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
-           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown">
+           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame">
 
         <div class="flex gap-4">
           <button type="button" class="btn btn-lg btn-primary text-xl" data-scan-target="startButton" data-action="scan#start">
