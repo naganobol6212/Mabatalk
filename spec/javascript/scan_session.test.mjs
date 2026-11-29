@@ -1,7 +1,10 @@
-// スキャン画面の状態（scan_session）を、キー入力源（key_switch）とつないで確かめる。
+// スキャン画面の状態（scan_session）を、入力源とつないで確かめる。
+// 前半はキー入力源（key_switch）、後半（「カメラ中」）はカメラ中の入力源（blink_source）とつなぐ。
 // 画面側（scan_controller）と同じつなぎ方: 入力源の結果 { now, phase, events } を type: "switch" で渡す。
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { createBlinkSource } from "../../app/javascript/blink/blink_source.js"
+import { settingsFromCalibration } from "../../app/javascript/blink/calibration.js"
 import { createKeySource } from "../../app/javascript/blink/key_switch.js"
 import { CONFIRM_NO, CONFIRM_YES } from "../../app/javascript/blink/scan_sequencer.js"
 import {
@@ -563,4 +566,379 @@ test("返事の読み方: 5xx・そのほかの状態コード・返事なし（
   }
   assert.deepEqual(sendOutcome(null), { kind: "unknown" })
   assert.deepEqual(sendOutcome(undefined), { kind: "unknown" })
+})
+
+test("キー・タップだけの時: 待ちの表示（wait）は出ない。eyePhase はキーの phase、generation は画面の世代（スキャン中でなければ null）", () => {
+  const d = driver()
+  assert.equal(d.view.generation, null)
+  assert.equal(d.view.eyePhase, null)
+  d.start()
+  const generations = new Set()
+  const check = () => {
+    assert.equal(d.view.wait, null)
+    generations.add(d.view.generation)
+  }
+  check()
+  const bAt = d.runUntil(0, () => {
+    check()
+    return d.highlighted === "b"
+  })
+  assert.equal(d.view.eyePhase, "open")
+  d.press(bAt + 100)
+  check()
+  assert.equal(d.view.eyePhase, "refractory")
+  d.runUntil(bAt + 150, () => {
+    check()
+    return d.highlighted === CONFIRM_YES
+  })
+  assert.deepEqual([...generations], [0, 1], "スキャンが 0、確認が 1")
+  d.press(bAt + 5000)
+  assert.equal(d.screen, "sending")
+  assert.equal(d.view.generation, null)
+  assert.equal(d.view.eyePhase, null)
+  assert.equal(d.view.wait, null)
+})
+
+// ---- カメラ中（まばたき判定の入力源 blink_source とつなぐ） ----
+// 画面側（scan_controller）と同じつなぎ方:
+//   入力源へは、今の画面の世代 scanView(state).generation を渡す（frame・tick・press の最後の引数）
+//   撮る時の札は、状態を進めた直後の source.tag(generation, highlightedKey)。
+//   resetInput で入力の回が進むので、そのあとの札は変わる（前の札で撮った結果は捨てられる）
+//   カメラの状態は type: "camera" で渡す（調整結果から設定が作れた時だけ blink_source を使う）
+
+const CALIBRATION = { eye: "both", open: 0.05, closed: 0.9, closeThreshold: 0.6, openThreshold: 0.25 }
+const OPEN = 0.05
+const CLOSED = 0.9
+const FACE = { x: 0.5, y: 0.5, size: 0.3 }
+const FRAME_MS = 50
+
+function cameraDriver({ status = "running" } = {}) {
+  const timing = timingSettings()
+  const blinkSettings = settingsFromCalibration(CALIBRATION, timing)
+  assert.equal(blinkSettings.ok, true)
+  let ids = 0
+  const created = createScanSession({ items: ITEMS, settings: timing, newSubmissionId: () => `id-${++ids}` })
+  let state = created.state
+  const source = createBlinkSource(blinkSettings.settings)
+  let tag = null
+  let seq = 0
+  const events = []
+  const effects = []
+  const apply = (input) => {
+    const result = stepScanSession(state, input)
+    state = result.state
+    effects.push(...result.effects)
+    if (result.effects.some((effect) => effect.type === "resetInput")) source.reset()
+    const view = scanView(state)
+    tag = source.tag(view.generation, view.highlightedKey)
+  }
+  const deliver = (result) => {
+    events.push(...result.events)
+    apply({ type: "switch", ...result })
+  }
+  const d = {
+    events,
+    get view() { return scanView(state) },
+    get screen() { return d.view.screen },
+    get highlighted() { return d.view.highlightedKey },
+    get eyePhase() { return d.view.eyePhase },
+    get wait() { return d.view.wait },
+    get sends() { return effects.filter((effect) => effect.type === "send") },
+    camera(next) { apply({ type: "camera", status: next }) },
+    start() { apply({ type: "start" }) },
+    suspend() { apply({ type: "suspend" }) },
+    resume() { apply({ type: "resume" }) },
+    result(now, outcome) { apply({ type: "sendResult", now, attempt: d.sends.at(-1).attempt, outcome }) },
+    // 撮影: その時の札を付けたフレームを作るだけ（判定はまだ進めない）
+    capture(capturedAt, score, { face = true } = {}) {
+      return {
+        ...tag,
+        capturedAt,
+        seq: seq++,
+        faceDetected: face,
+        leftScore: face ? score : null,
+        rightScore: face ? score : null,
+        face: face ? FACE : null
+      }
+    },
+    // 到着: 撮っておいたフレームの結果が now に届いた
+    deliver(frame, now) { deliver(source.frame(now, frame, d.view.generation)) },
+    // 撮ってすぐ届く
+    frame(capturedAt, score, options) { d.deliver(d.capture(capturedAt, score, options), capturedAt) },
+    // 結果が届かないまま、50ms の tick だけが来る
+    tick(now) { deliver(source.tick(now, d.view.generation)) },
+    // 予備のキー・タップ
+    press(now) { deliver(source.press(now, d.highlighted, d.view.generation)) },
+    run(from, to, score, options) {
+      for (let t = from; t <= to; t += FRAME_MS) d.frame(t, score, options)
+    },
+    idle(from, to) {
+      for (let t = from; t <= to; t += FRAME_MS) d.tick(t)
+    },
+    // 目を開けたまま、条件が成り立つまで 50ms ごとに進める。成り立った時刻を返す
+    openUntil(from, condition) {
+      for (let t = from; t <= from + 60000; t += FRAME_MS) {
+        d.frame(t, OPEN)
+        if (condition()) return t
+      }
+      throw new Error("条件が成り立たないまま 60 秒たった")
+    },
+    count(type) { return events.filter((event) => event.type === type).length }
+  }
+  d.camera(status)
+  return d
+}
+
+// 開始して、0〜300ms 目を開けて開眼を確かめたところ（先頭「a」の 3000ms を数え始める）
+function cameraOpened(status) {
+  const d = cameraDriver({ status })
+  d.start()
+  d.run(0, 300, OPEN)
+  assert.equal(d.eyePhase, "open")
+  return d
+}
+
+test("カメラ中: 開始した直後、カメラの結果がまだ無い間は、先頭が光ったまま進まない。開眼が 300ms 続いてから、先頭の 3000ms を数える", () => {
+  const d = cameraDriver()
+  d.start()
+  assert.equal(d.highlighted, "a")
+  d.idle(0, 5000)
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.eyePhase, "noface")
+  d.run(5050, 5300, OPEN)
+  assert.equal(d.eyePhase, "arming", "開眼 250ms では、まだ準備中")
+  d.frame(5350, OPEN)
+  assert.equal(d.eyePhase, "open")
+  d.run(5400, 8300, OPEN)
+  assert.equal(d.highlighted, "a")
+  d.frame(8350, OPEN)
+  assert.equal(d.highlighted, "b", "開眼を確かめてから 3000ms で「b」")
+})
+
+test("カメラ中: 画面が隠れて戻ると先頭から。戻る前に撮った結果はあとから届いても使わず、開眼を確かめるまで進まない", () => {
+  const d = cameraOpened()
+  const bAt = d.openUntil(350, () => d.highlighted === "b")
+  // 「b」が光っている時に撮った開眼の結果が、隠れて戻ったあとに届く
+  const before = [50, 100, 150, 200, 250, 300].map((dt) => d.capture(bAt + dt, OPEN))
+  d.suspend()
+  d.resume()
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+  for (const [i, frame] of before.entries()) d.deliver(frame, bAt + 305 + i * 5)
+  assert.equal(d.events.at(-1).reason, "generation")
+  assert.equal(d.eyePhase, "noface", "戻る前の開眼は、開眼の確認の数え始めに入れない")
+  d.idle(bAt + 350, bAt + 5000)
+  assert.equal(d.highlighted, "a")
+  const at = bAt + 5050
+  d.run(at, at + 250, OPEN)
+  assert.equal(d.eyePhase, "arming")
+  d.frame(at + 300, OPEN)
+  assert.equal(d.eyePhase, "open")
+  d.run(at + 350, at + 3250, OPEN)
+  assert.equal(d.highlighted, "a")
+  d.frame(at + 3300, OPEN)
+  assert.equal(d.highlighted, "b")
+})
+
+test("カメラ中: 完了表示（4 秒）のあいだ目を閉じていても、次のスキャンで決定にならない。目を開けて 300ms たつまで先頭のまま", () => {
+  const d = cameraOpened()
+  // 予備のキーで「b」→「はい」を選んで送る
+  const bAt = d.openUntil(350, () => d.highlighted === "b")
+  d.press(bAt + 10)
+  assert.equal(d.screen, "confirming")
+  const yesAt = d.openUntil(bAt + 50, () => d.highlighted === CONFIRM_YES)
+  d.press(yesAt + 10)
+  assert.equal(d.screen, "sending")
+  d.result(yesAt + 100, SAVED)
+  assert.equal(d.screen, "done")
+  const selects = d.count("select")
+  // 完了表示の 4 秒をまたいで、8 秒閉じたまま
+  const closedFrom = yesAt + 150
+  d.run(closedFrom, closedFrom + 8000, CLOSED)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.eyePhase, "arming")
+  assert.equal(d.count("select"), selects, "閉じたままの目は決定にならない")
+  assert.equal(d.count("holdReached"), 0, "合図の音も鳴らない")
+  const at = closedFrom + 8050
+  d.run(at, at + 250, OPEN)
+  assert.equal(d.eyePhase, "arming")
+  d.frame(at + 300, OPEN)
+  assert.equal(d.eyePhase, "open")
+  d.run(at + 350, at + 3250, OPEN)
+  assert.equal(d.highlighted, "a")
+  d.frame(at + 3300, OPEN)
+  assert.equal(d.highlighted, "b")
+  assert.equal(d.count("select"), selects)
+})
+
+test("カメラ中: 確認の時間切れをまたいで閉じたままの間、scanView の光る項目は先頭の「a」から変わらない。開けて 300ms 後から 3000ms で「b」", () => {
+  const d = cameraOpened()
+  // 長いまばたきで「a」を選ぶ
+  d.run(350, 1150, CLOSED)
+  d.frame(1200, OPEN)
+  assert.equal(d.screen, "confirming")
+  const t = d.openUntil(1250, () => d.highlighted === CONFIRM_NO)
+  d.run(t + FRAME_MS, t + 7950, OPEN)
+  assert.equal(d.highlighted, CONFIRM_YES)
+  // 「はい」が光っている t+7990 に閉じた目を撮ったが、結果が届く前に t+8000 の tick で時間切れ
+  const late = d.capture(t + 7990, CLOSED)
+  d.tick(t + 8000)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+  d.deliver(late, t + 8010)
+  for (let at = t + 8040; at <= t + 13040; at += FRAME_MS) {
+    d.frame(at, CLOSED)
+    assert.equal(d.highlighted, "a", `${at - t - 8000}ms 閉じたまま`)
+  }
+  assert.equal(d.eyePhase, "arming")
+  assert.equal(d.count("select"), 1, "決定は、最初に「a」を選んだ 1 回だけ")
+  const openAt = t + 13090
+  d.run(openAt, openAt + 3250, OPEN)
+  assert.equal(d.highlighted, "a")
+  d.frame(openAt + 3300, OPEN)
+  assert.equal(d.highlighted, "b")
+})
+
+test("待ち: カメラの準備中（starting）は、時計が止まってすぐ「camera」。結果が届き始めても（running）、すぐには出さない", () => {
+  const d = cameraDriver({ status: "starting" })
+  assert.equal(d.wait, null, "スキャン中でない時は出さない")
+  d.start()
+  assert.equal(d.wait, "camera")
+  d.idle(0, 3000)
+  assert.equal(d.wait, "camera", "準備中のあいだは、顔なしより「カメラの準備」を出す")
+  // カメラの状態が変わったら、止まっていた時間を数え直す（始まったばかりで「顔が見えません」を出さない）
+  d.camera("running")
+  assert.equal(d.wait, null)
+  d.idle(3050, 4000)
+  assert.equal(d.wait, null, "running になってから 950ms")
+  d.tick(4050)
+  assert.equal(d.wait, "noface", "running になってから 1000ms（最初の tick から数える）")
+})
+
+test("待ち: 準備中（目が開くのを待っている）が 1 秒続いたら「eyes」。開眼を確かめたら消える", () => {
+  const d = cameraDriver()
+  d.start()
+  // 顔は映ったが、目を閉じている（準備中のまま、開眼の確認が始まらない）
+  d.run(0, 950, CLOSED)
+  assert.equal(d.eyePhase, "arming")
+  assert.equal(d.wait, null, "止まって 950ms")
+  d.frame(1000, CLOSED)
+  assert.equal(d.wait, "eyes", "止まって 1000ms")
+  d.run(1050, 1300, OPEN)
+  assert.equal(d.wait, "eyes", "開眼 250ms では、まだ準備中")
+  d.frame(1350, OPEN)
+  assert.equal(d.eyePhase, "open")
+  assert.equal(d.wait, null)
+})
+
+test("待ち: 閉眼中・決定待ち・安定待ちでは、何秒続いても出さない（本人が自分で閉じている時と、決定の直後）", () => {
+  const d = cameraOpened()
+  const seen = new Set()
+  // 「a」で 4 秒閉じる（閉眼中 → 800ms で決定待ち）
+  for (let t = 350; t <= 4350; t += FRAME_MS) {
+    d.frame(t, CLOSED)
+    seen.add(`${d.eyePhase}:${d.wait}`)
+  }
+  // 開けて決定。すぐまた 3 秒閉じる（安定待ちは、開眼を見るまで明けない）
+  d.frame(4400, OPEN)
+  assert.equal(d.screen, "confirming")
+  for (let t = 4450; t <= 7450; t += FRAME_MS) {
+    d.frame(t, CLOSED)
+    seen.add(`${d.eyePhase}:${d.wait}`)
+  }
+  assert.deepEqual([...seen], ["closing:null", "ready:null", "refractory:null"])
+})
+
+test("待ち: 顔が見えない（顔なし）が 1 秒続いたら「noface」。顔が戻って開眼を確かめたら消える", () => {
+  const d = cameraOpened()
+  // 350ms から顔が映らない。300ms の猶予を超えた 700ms で顔なし
+  d.run(350, 650, null, { face: false })
+  assert.equal(d.eyePhase, "open", "猶予のあいだは開眼のまま")
+  d.frame(700, null, { face: false })
+  assert.equal(d.eyePhase, "noface")
+  d.run(750, 1650, null, { face: false })
+  assert.equal(d.wait, null, "止まって 950ms")
+  d.frame(1700, null, { face: false })
+  assert.equal(d.wait, "noface")
+  // 顔が戻る。開眼を確かめるあいだは「目を開けると」に変わり、開眼で消える
+  d.run(1750, 2000, OPEN)
+  assert.equal(d.wait, "eyes")
+  d.frame(2050, OPEN)
+  assert.equal(d.eyePhase, "open")
+  assert.equal(d.wait, null)
+})
+
+test("待ち: 使える結果が届かない（stalled）は、見張りで止まってから 1 秒で「stalled」。顔なしより先に出す。届けば消える", () => {
+  const d = cameraOpened()
+  // 300ms のあと結果が来ない。800ms（500ms 来ない）で見張りが準備中へ戻す
+  d.idle(350, 750)
+  assert.equal(d.eyePhase, "open")
+  d.tick(800)
+  assert.equal(d.eyePhase, "arming")
+  d.idle(850, 1750)
+  assert.equal(d.wait, null, "止まって 950ms")
+  d.tick(1800)
+  assert.equal(d.wait, "stalled")
+  // 結果が戻る。開眼を確かめるあいだは「目を開けると」、開眼で消える
+  d.frame(1850, OPEN)
+  assert.equal(d.wait, "eyes")
+  d.run(1900, 2150, OPEN)
+  assert.equal(d.eyePhase, "open")
+  assert.equal(d.wait, null)
+
+  // 顔なしのまま結果が止まった時も「stalled」（顔なしは、結果が届いていて顔が映っていない時だけ）
+  const e = cameraOpened()
+  e.run(350, 2000, null, { face: false })
+  assert.equal(e.wait, "noface")
+  e.idle(2050, 2450)
+  assert.equal(e.wait, "noface", "最後の結果から 450ms")
+  e.tick(2500)
+  assert.equal(e.wait, "stalled")
+  assert.equal(e.eyePhase, "noface")
+})
+
+test("待ち: 休止中は「eyes」を出さない（目を開けても動き出さないため）。顔なし・結果が届かない時は出す", () => {
+  const d = cameraOpened()
+  // 予備のキーで「休止」を選ぶ
+  const pauseAt = d.openUntil(350, () => d.highlighted === "pause")
+  d.press(pauseAt + 10)
+  assert.equal(d.screen, "paused")
+  // 閉じたまま 2 秒（画面が変わったので、開眼を確かめるまで準備中）。1 秒以上続いても出さない
+  d.run(pauseAt + 50, pauseAt + 2050, CLOSED)
+  assert.equal(d.eyePhase, "arming")
+  assert.equal(d.wait, null)
+  // 開けて開眼を確かめ、6 秒閉じる（5 秒で休憩）。休憩が 1 秒以上続いても出さない
+  d.run(pauseAt + 2100, pauseAt + 2400, OPEN)
+  assert.equal(d.eyePhase, "open")
+  d.run(pauseAt + 2450, pauseAt + 8450, CLOSED)
+  assert.equal(d.eyePhase, "rest")
+  assert.equal(d.wait, null)
+  d.run(pauseAt + 8500, pauseAt + 9500, null, { face: false })
+  assert.equal(d.eyePhase, "noface")
+  assert.equal(d.wait, "noface")
+  assert.equal(d.screen, "paused")
+})
+
+test("カメラの状態: off・starting・running 以外は捨てる。どの画面の状態でも受け取り、送信中などは wait を出さない", () => {
+  const d = cameraDriver({ status: "starting" })
+  d.camera("broken")
+  d.camera(undefined)
+  d.start()
+  assert.equal(d.wait, "camera")
+  d.camera("off")
+  assert.equal(d.wait, null, "off（キー・タップだけ）では出さない")
+  d.camera("starting")
+  d.run(0, 300, OPEN)
+  d.camera("running")
+  const bAt = d.openUntil(350, () => d.highlighted === "b")
+  d.press(bAt + 10)
+  const yesAt = d.openUntil(bAt + 50, () => d.highlighted === CONFIRM_YES)
+  d.press(yesAt + 10)
+  assert.equal(d.screen, "sending")
+  d.camera("starting")
+  assert.equal(d.wait, null, "送信中は出さない")
+  d.result(yesAt + 100, SAVED)
+  assert.equal(d.screen, "done")
+  assert.equal(d.wait, null, "完了表示でも出さない")
 })
