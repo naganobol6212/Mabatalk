@@ -35,6 +35,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       document.querySelector("[data-controller~='scan']").setAttribute("data-scan-settings-value", arguments[0])
     JS
     watch_highlights
+    watch_waits
     watch_timers
   end
 
@@ -84,6 +85,31 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
   # 光った項目ごとの「見えていたか」。{ key => [true, ...] }
   def seen_highlights
     page.evaluate_script("window.scanWatch.seen")
+  end
+
+  # 項目ごとの、光り始めた回数。{ key => 回数 }
+  def lightings
+    seen_highlights.transform_values(&:size)
+  end
+
+  # 待ちの理由が出た時刻と理由、待ちの見た目になった項目を控える
+  def watch_waits
+    page.execute_script(<<~JS)
+      const scan = document.querySelector("[data-controller~='scan']")
+      window.scanWaits = { shown: [], waitingKeys: [] }
+      new MutationObserver((changes) => {
+        for (const { target, attributeName } of changes) {
+          if (attributeName === "hidden" && target.dataset.scanTarget === "waitReason" && !target.hidden) {
+            window.scanWaits.shown.push({ reason: target.dataset.reason, at: performance.now() })
+          }
+          if (attributeName === "data-waiting" && target.hasAttribute("data-waiting")) window.scanWaits.waitingKeys.push(target.dataset.key)
+        }
+      }).observe(scan, { attributes: true, attributeFilter: ["hidden", "data-waiting"], subtree: true })
+    JS
+  end
+
+  def shown_waits
+    page.evaluate_script("window.scanWaits")
   end
 
   # keys がすべて 1 回は光るまで待つ（Capybara の待ち方: 条件が成り立つまで確かめ直す）
@@ -222,6 +248,85 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
   # 止めておいた返事を画面に渡し、画面がそれを受け取り終わるまで待つ
   def deliver_held_response
     page.evaluate_async_script("window.deliverHeldResponse().then(() => setTimeout(arguments[0], 0))")
+  end
+
+  # ---- カメラ中（偽の推論） ----
+  # カメラ中の時間の設定。まばたき入力の設定は調整範囲（config.js の RANGES）を守った時だけ作られる（範囲の外ならカメラ中にならない）ので、
+  # FAST_SETTINGS（安定待ち 150ms・完了表示 1000ms は範囲の外）とは別にする。
+  # 1 項目 1200ms（先頭は 1800ms）、安定待ち 300ms、完了表示 2000ms。保持 800ms・準備 300ms・休憩 5000ms などは初期値
+  CAMERA_SETTINGS = { stepMs: 1200, refractoryMs: 300, doneMs: 2000 }.freeze
+  # 偽の推論が返す目の閉じ具合と、それに合わせた調整結果（しきい値は O + 0.6×(C−O) と O + 0.25×(C−O) の近く）
+  OPEN_SCORE = 0.05
+  CLOSED_SCORE = 0.9
+  CALIBRATION = { eye: "both", open: OPEN_SCORE, closed: CLOSED_SCORE, closeThreshold: 0.6, openThreshold: 0.25 }.freeze
+
+  # カメラのコントローラの代わり。本物と同じイベントだけで画面とやりとりする（画面の側に、テスト用の入口は作らない）:
+  #   scan:tag で知らされた札を覚え、撮るたびにフレームへ付ける
+  #   camera-switch:status（カメラの状態と調整結果）と camera-switch:frame（推論の結果）を document へ出す
+  # 結果は 33ms ごと（約 30 回/秒）に、撮ってすぐ届く。目の閉じ具合・顔の有無・止める／再開はテストが決める
+  def install_fake_camera(score: OPEN_SCORE, calibration: CALIBRATION)
+    page.execute_script(<<~JS, calibration, score)
+      const [calibration, score] = arguments
+      const fake = {
+        score,
+        face: true,
+        tag: null,
+        seq: 0,
+        timer: null,
+        status(status) {
+          document.dispatchEvent(new CustomEvent("camera-switch:status", { detail: { status, calibration } }))
+        },
+        shoot() {
+          const face = fake.face
+          const frame = {
+            ...fake.tag,
+            capturedAt: performance.now(),
+            seq: fake.seq++,
+            faceDetected: face,
+            leftScore: face ? fake.score : null,
+            rightScore: face ? fake.score : null,
+            face: face ? { x: 0.5, y: 0.5, size: 0.3 } : null
+          }
+          document.dispatchEvent(new CustomEvent("camera-switch:frame", { detail: { frame } }))
+          fake.timer = setTimeout(fake.shoot, 33)
+        },
+        start() {
+          fake.stop()
+          fake.shoot()
+        },
+        stop() {
+          clearTimeout(fake.timer)
+        }
+      }
+      document.addEventListener("scan:tag", (event) => { fake.tag = event.detail })
+      window.fakeCamera = fake
+    JS
+  end
+
+  def camera_status(status)
+    page.execute_script("window.fakeCamera.status(arguments[0])", status)
+  end
+
+  # 目の閉じ具合を変える。変えた時刻（画面の performance.now()）を返す
+  def camera_eyes(score)
+    page.evaluate_script("(window.fakeCamera.score = arguments[0], performance.now())", score)
+  end
+
+  def camera_face(visible)
+    page.execute_script("window.fakeCamera.face = arguments[0]", visible)
+  end
+
+  def camera_frames(running)
+    page.execute_script(running ? "window.fakeCamera.start()" : "window.fakeCamera.stop()")
+  end
+
+  # カメラ中で開始する。偽の推論は、開始の前から目を開けた結果を出し続ける
+  def start_camera_scan
+    open_scan(CAMERA_SETTINGS)
+    install_fake_camera
+    camera_status("running")
+    camera_frames(true)
+    click_button t("start")
   end
 
   it "ゲスト: Space で選ぶ → 確認 → 「はい」→ 完了 → スキャンに戻る。記録は増えず、履歴に残らないと出る" do
@@ -564,6 +669,158 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       expect(sent.size).to eq(2)
       expect(sent.uniq.size).to eq(1)
       expect(user.message_logs.sole.submission_id).to eq(sent.first)
+    end
+  end
+
+  # カメラが無い今の本番と同じ: キー操作だけで動き、待ちの表示は出ない
+  describe "キー操作だけ（カメラなし）の時" do
+    it "待ちの理由も、待ちの見た目も出ない" do
+      start_scan
+      wait_until_highlighted_once([ tea.key, water.key, "scan:pause" ])
+      choose_tea
+      wait_until_highlighted_once([ "confirm:no", "confirm:yes" ])
+
+      expect(shown_waits).to eq("shown" => [], "waitingKeys" => [])
+      expect(page).to have_no_css("[data-waiting]", wait: 0)
+    end
+
+    it "カメラの状態が届かないまま推論の結果（閉じた目）だけが届いても、使わずにキー操作だけで動く" do
+      open_scan
+      install_fake_camera(score: CLOSED_SCORE)
+      camera_frames(true)
+      click_button t("start")
+
+      wait_until_highlighted_once([ tea.key, water.key, "scan:pause" ])
+      choose_tea
+      expect(shown_waits).to eq("shown" => [], "waitingKeys" => [])
+    end
+
+    it "時間の上書きが調整範囲の外（FAST_SETTINGS）でまばたき入力の設定が作れない時は、カメラの状態が届いてもキー操作だけで動く" do
+      open_scan(FAST_SETTINGS)
+      install_fake_camera(score: CLOSED_SCORE)
+      camera_status("running")
+      camera_frames(true)
+      click_button t("start")
+
+      wait_until_highlighted_once([ tea.key, water.key, "scan:pause" ])
+      choose_tea
+      expect(shown_waits).to eq("shown" => [], "waitingKeys" => [])
+    end
+  end
+
+  # 偽の推論は、カメラのコントローラ（まだ無い）の代わりに、本物と同じイベントで結果を流す（install_fake_camera）
+  describe "カメラ中（偽の推論）" do
+    it "目を閉じたままの間は、光っている項目が変わらない（閉眼中・決定待ちのあいだは待ちを出さない）。開けると同じ項目の残りから続く" do
+      start_camera_scan
+      wait_for_fresh_highlight(water.key)
+      lit = lightings
+
+      closed_at = camera_eyes(CLOSED_SCORE)
+      # 5 秒で休憩になり、その 1 秒後に「目を開けると動き出します」が出る。光っている項目は待ちの見た目になる
+      expect(page).to have_content(t("wait.eyes"), wait: 10)
+      expect(page).to have_css("[data-key='#{water.key}'][data-highlighted][data-waiting]")
+      expect(lightings).to eq(lit)
+      expect(shown_waits["shown"].first["at"] - closed_at).to be >= 5000
+
+      camera_eyes(OPEN_SCORE)
+      expect(page).to have_no_content(t("wait.eyes"))
+      expect(page).to have_no_css("[data-waiting]")
+      # 開けたあと次に光るのは、「みず」の次の「休止」（閉じている間に進んでいれば、ほかの項目も光っている）
+      expect(page).to have_css(highlighted("scan:pause"), wait: 10)
+      expect(lightings).to eq(lit.merge("scan:pause" => 1))
+      expect(page).to have_no_content(t("confirm_question_html", name: "みず"), wait: 0)
+    end
+
+    it "顔が映らない結果が続くと「顔が見えません」が出て、項目は進まない。顔が戻ると消えて、同じ項目の残りから続く" do
+      start_camera_scan
+      wait_for_fresh_highlight(water.key)
+      lit = lightings
+
+      camera_face(false)
+      expect(page).to have_content(t("wait.noface"), wait: 10)
+      expect(page).to have_css("[data-key='#{water.key}'][data-highlighted][data-waiting]")
+      expect(lightings).to eq(lit)
+
+      camera_face(true)
+      expect(page).to have_no_content(t("wait.noface"))
+      expect(page).to have_css(highlighted("scan:pause"), wait: 10)
+      expect(lightings).to eq(lit.merge("scan:pause" => 1))
+    end
+
+    it "推論が止まると「まばたきの読み取りが止まっています」が出て、項目は進まない。再開すると消えて、同じ項目の残りから続く" do
+      start_camera_scan
+      wait_for_fresh_highlight(water.key)
+      lit = lightings
+
+      camera_frames(false)
+      expect(page).to have_content(t("wait.stalled"), wait: 10)
+      expect(page).to have_css("[data-key='#{water.key}'][data-highlighted][data-waiting]")
+      expect(lightings).to eq(lit)
+
+      camera_frames(true)
+      expect(page).to have_no_content(t("wait.stalled"))
+      expect(page).to have_css(highlighted("scan:pause"), wait: 10)
+      expect(lightings).to eq(lit.merge("scan:pause" => 1))
+    end
+
+    it "画面が隠れて戻ると先頭からやり直し、「カメラの準備をしています」が出る。結果が届くまで進まない" do
+      start_camera_scan
+      wait_for_fresh_highlight(water.key)
+
+      # 本物のカメラのコントローラは、隠れたらカメラを止め、戻ったら取り直す（そのあいだは準備中を知らせる）
+      camera_frames(false)
+      hide_page
+      expect(highlighted_key_now).to be_nil
+      show_page
+      camera_status("starting")
+
+      expect(page).to have_content(t("wait.camera"))
+      expect(page).to have_css("[data-key='#{tea.key}'][data-highlighted][data-waiting]")
+      lit = lightings
+      # 進まないことは、時間がたつのを待たないと確かめられない。先頭の持ち時間（1800ms）より長く待つ
+      sleep 2.5
+      expect(lightings).to eq(lit)
+      expect(highlighted_key_now).to eq(tea.key)
+
+      camera_status("running")
+      camera_frames(true)
+      expect(page).to have_no_content(t("wait.camera"))
+      expect(page).to have_css(highlighted(water.key), wait: 10)
+    end
+
+    it "Space でも選べる（予備のキー）。確認の「はい」も Space で選んで送れ、完了のあとスキャンに戻る" do
+      start_camera_scan
+
+      select_when_highlighted(tea.key)
+      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+      select_when_highlighted("confirm:yes")
+
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(page).to have_css(highlighted(water.key), wait: 10)
+    end
+
+    it "目を閉じたまま Space で選ぶと確認には入るが、目を開けるまで「いいえ」は光り始めない（キーの安定待ちが明けても時計は進まない）" do
+      start_camera_scan
+      # 2 番目の「みず」まで進んだ（時計が動いた＝開眼を確かめ済み）ところで閉じて押す
+      wait_for_fresh_highlight(water.key)
+
+      camera_eyes(CLOSED_SCORE)
+      press
+      pressed_at = page.evaluate_script("performance.now()")
+      expect(page).to have_content(t("confirm_question_html", name: "みず"))
+      # 開眼を確かめるまで時計が止まり、1 秒で「目を開けると動き出します」が出る。
+      # キーの安定待ち（300ms）が明けた時に時計が進んでいれば、それより前に「いいえ」が光っている
+      expect(page).to have_content(t("wait.eyes"), wait: 10)
+      expect(page).to have_no_css("[data-key^='confirm:'][data-highlighted]", wait: 0)
+      expect(lightings.keys).not_to include("confirm:no", "confirm:yes")
+      # 1 秒ほどで出るのは、画面の世代が変わったことを入力源が知り、準備中へ戻ったから。
+      # 世代を入力源へ渡していなければ、閉眼中・決定待ちのまま、5 秒の休憩に入ってから出る
+      expect(shown_waits["shown"].first["at"] - pressed_at).to be < 4000
+
+      camera_eyes(OPEN_SCORE)
+      expect(page).to have_css(highlighted("confirm:no"), wait: 10)
+      expect(page).to have_no_content(t("wait.eyes"))
     end
   end
 end
