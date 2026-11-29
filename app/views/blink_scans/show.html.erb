@@ -22,10 +22,12 @@
 
       <%# 時間の設定は data-scan-settings-value（JSON）で上書きできる。ふだんは付けない（system spec が短くするのに使う） %>
       <%# camera-switch:* はカメラのコントローラ（まだ無い）から届くイベント。届くまではキー・タップだけで動く %>
+      <%# 待ち（カメラ中に時計が止まっている）の見た目: 太い枠を点線にし、拡大をやめる（色だけに頼らない） %>
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
+           data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
            data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame">
 
         <div class="flex gap-4">
@@ -38,6 +40,12 @@
         </div>
 
         <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle"><%= t(".intro") %></p>
+
+        <%# 待ちの理由（カメラ中に、スキャンの時計が止まっている時だけ 1 つ出る。scan_session の wait） %>
+        <% %w[camera noface eyes stalled].each do |reason| %>
+          <p class="w-full rounded-2xl border-2 border-sky-300 bg-sky-50 p-4 text-2xl font-bold text-stone-900 text-center"
+             role="status" data-scan-target="waitReason" data-reason="<%= reason %>" hidden><%= t(".wait.#{reason}") %></p>
+        <% end %>
 
         <%# ここから下が本人の見る所。タップもキーと同じ「選ぶ」入力になる %>
         <%# scroll-mt-20 / scroll-mb-28: 光った項目や表示を画面内へ動かす時（scan_controller の keepInView）に、

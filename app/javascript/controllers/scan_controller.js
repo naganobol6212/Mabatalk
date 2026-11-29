@@ -37,10 +37,10 @@ const IDLE_VIEW = {
 export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
-    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason"
+    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason"
   ]
   static values = { url: String, settings: Object }
-  static classes = ["highlight"]
+  static classes = ["highlight", "waiting"]
 
   connect() {
     this.session = null
@@ -251,11 +251,16 @@ export default class extends Controller {
     this.startButtonTarget.hidden = view.screen !== "idle"
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
 
+    // 待ちの時は、光っている項目を「待ち」の見た目にする（光らせたままにして、どこにいるかは消さない）
     for (const element of this.highlightableTargets) {
       const on = element.dataset.key === view.highlightedKey
-      for (const name of this.highlightClasses) element.classList.toggle(name, on)
+      const waiting = on && view.wait !== null
+      const wanted = new Set(waiting ? this.waitingClasses : on ? this.highlightClasses : [])
+      for (const name of [...this.highlightClasses, ...this.waitingClasses]) element.classList.toggle(name, wanted.has(name))
       element.toggleAttribute("data-highlighted", on)
+      element.toggleAttribute("data-waiting", waiting)
     }
+    for (const element of this.waitReasonTargets) element.hidden = element.dataset.reason !== view.wait
 
     // 名前は文字として入れる（HTML として解釈させない）
     const pendingName = this.itemTargets.find((item) => item.dataset.key === view.pendingKey)?.dataset.name ?? ""
