@@ -9,10 +9,13 @@
 // 入力:
 //   { type: "start" } / { type: "stop" }        介助者の「開始」「停止」
 //   { type: "suspend" } / { type: "resume" }    画面が隠れた / 戻った
-//   { type: "switch", now, phase, events }      入力源の結果（key_switch。PR3b からは blink_switch も）。
-//                                               events の select を決定として使い、phase で時計を進める
+//   { type: "switch", now, phase, events, stalled? }  入力源の結果（キー・タップだけの時は key_switch、
+//                                               カメラ中は blink_source）。events の select を決定として使い、phase で時計を進める。
+//                                               phase と stalled は待ちの表示にも使う（時計の進め方には stalled を使わない）
 //   { type: "sendResult", now, attempt, outcome }  送信の返事（outcome は sendOutcome の戻り）
 //   { type: "retry" }                           介助者の「もう一度送る」
+//   { type: "camera", status }                  カメラの状態。off（使っていない＝キー・タップだけ）/
+//                                               starting（準備中）/ running（結果が届き始めた）。どの phase でも受け取る
 //
 // effects:
 //   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
@@ -24,8 +27,18 @@
 // 返事が来るまで pending は消さない。送信中・「確認できません」で停止しても残し、次の「開始」は
 // スキャンではなく「確認できません」に戻す（消すと、次の「はい」が新しい送信ID になり二重に記録される）。
 // attempt は送信のたびに進む通し番号。止めたあと・送り直したあとに届いた古い返事を見分けて捨てる。
+//
+// 待ちの表示（scanView(state).wait）: カメラ中に、スキャンの時計が止まっている理由。出すのはスキャン中だけ。
+//   camera  … カメラの準備中（starting）。すぐ出す
+//   stalled … 使える結果が届いていない（入力源の stalled）
+//   noface  … 顔が見えない（phase が noface）
+//   eyes    … 目が開くのを待っている（phase が arming / rest）。休止中は出さない（目を開けても動き出さないため）
+//   stalled・noface・eyes は、時計が止まってから FIXED.waitNoticeMs 続いた時だけ出す。
+//   止まっていた時間は、理由が変わっても数え続け、時計が動ける phase に戻るか、カメラの状態が変わったら数え直す。
+//   閉眼中・決定待ち・安定待ちでは出さない（本人が自分で閉じている時と、決定の直後）。
+//   キー・タップだけの時（camera が off）は出さない。
 
-import { DEFAULTS } from "./config.js"
+import { DEFAULTS, FIXED } from "./config.js"
 import { highlightedKey, startScan, stepScan } from "./scan_sequencer.js"
 
 const isPositive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
@@ -50,6 +63,12 @@ export function timingSettings(overrides) {
     Object.entries(TIMING).map(([name, accepts]) => [name, accepts(given[name]) ? given[name] : DEFAULTS[name]])
   )
 }
+
+export const CAMERA_STATUSES = Object.freeze(["off", "starting", "running"])
+// 時計が止まっていて、待ちの理由を出しうる phase（閉眼中・決定待ち・安定待ちは入れない）
+const WAITING_PHASES = ["noface", "arming", "rest"]
+// 開始・やり直しのたびに戻す、入力源から受け取った目の様子
+const NO_EYE = { eyePhase: null, stalled: false, stoppedSince: null, eyeAt: null }
 
 const HALT_REASONS = { 401: "unauthorized", 403: "forbidden", 404: "notFound", 409: "conflict", 422: "reload", 429: "rateLimited" }
 
@@ -81,12 +100,16 @@ export function createScanSession({ items, settings, newSubmissionId }) {
       failures: 0,
       done: null,
       doneUntil: null,
-      haltReason: null
+      haltReason: null,
+      camera: "off",
+      ...NO_EYE
     }
   }
 }
 
-// 画面に出すもの
+// 画面に出すもの。
+// eyePhase: 入力源から最後に受け取った phase / generation: 画面の世代（入力源へ渡し、撮る時の札にも使う）。
+// どちらもスキャン中でなければ null
 export function scanView(state) {
   const running = state.phase === "running"
   return {
@@ -95,13 +118,38 @@ export function scanView(state) {
     pendingKey: running ? state.scan.pendingKey : state.pending?.flowItemKey ?? null,
     done: state.done,
     haltReason: state.haltReason,
-    failures: state.failures
+    failures: state.failures,
+    eyePhase: running ? state.eyePhase : null,
+    generation: running ? state.scan.generation : null,
+    wait: running ? waitReason(state) : null
   }
 }
 
+function waitReason(state) {
+  if (state.camera === "off") return null
+  if (state.camera === "starting") return "camera"
+  if (state.stoppedSince === null || state.eyeAt - state.stoppedSince < FIXED.waitNoticeMs) return null
+  if (state.stalled) return "stalled"
+  if (state.eyePhase === "noface") return "noface"
+  return state.scan.mode === "paused" ? null : "eyes"
+}
+
 export function stepScanSession(state, input) {
+  if (input.type === "camera") return onCamera(state, input)
   const handler = handlers[input.type]?.[state.phase]
   return handler ? handler(state, input) : { state, effects: [] }
+}
+
+// カメラの状態が変わったら、止まっていた時間を数え直す（始まったばかりのカメラで「顔が見えません」を出さない）
+function onCamera(state, { status }) {
+  if (!CAMERA_STATUSES.includes(status)) return { state, effects: [] }
+  return { state: { ...state, camera: status, stoppedSince: null }, effects: [] }
+}
+
+// 入力源から受け取った目の様子を覚える。時計が止まった時刻は、止まっているあいだ持ち続ける
+function watchEye(state, { now, phase, stalled = false }) {
+  const stopped = stalled || WAITING_PHASES.includes(phase)
+  return { eyePhase: phase, stalled, stoppedSince: stopped ? state.stoppedSince ?? now : null, eyeAt: now }
 }
 
 const RESET_INPUT = { type: "resetInput" }
@@ -111,7 +159,7 @@ const CANCEL_SEND = { type: "cancelSend" }
 function restart(state) {
   const scan = startScan(state.items, state.settings).state
   return {
-    state: { ...state, phase: "running", scan, pending: null, done: null, doneUntil: null },
+    state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null },
     effects: [RESET_INPUT]
   }
 }
@@ -139,11 +187,12 @@ function send(state, pending) {
   }
 }
 
-function onSwitchWhileRunning(state, { now, phase, events }) {
+function onSwitchWhileRunning(state, input) {
+  const { now, phase, events } = input
   let scan = state.scan
   const outputs = []
-  const apply = (input) => {
-    const stepped = stepScan(scan, input, state.settings)
+  const apply = (stepInput) => {
+    const stepped = stepScan(scan, stepInput, state.settings)
     scan = stepped.state
     outputs.push(...stepped.events)
   }
@@ -152,7 +201,7 @@ function onSwitchWhileRunning(state, { now, phase, events }) {
   apply({ type: "tick", now, eyePhase: phase })
 
   const confirmed = outputs.find((output) => output.type === "confirmed")
-  if (!confirmed) return { state: { ...state, scan }, effects: [] }
+  if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan }, effects: [] }
   return send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
 }
 
