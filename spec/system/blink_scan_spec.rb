@@ -6,7 +6,10 @@ require 'support/chrome_reset_fallback'
 # 時間は画面の data 属性（data-scan-settings-value）で短くするが、表示の切り替わりは待つ（sleep に頼らない）。
 # 押すのは「光り始めてすぐ」の時だけにして、光っているのを見てから押すまでのあいだに次へ移る競合をなくす。
 RSpec.describe "まばたきスキャン画面で選んで伝える", type: :system do
-  before { driven_by :selenium_chrome_headless }
+  # 合図の音・読み上げを、テストを動かしている Mac から出さない（Chrome を必ず消音で起動する）
+  before do
+    driven_by(:selenium, using: :headless_chrome) { |options| options.add_argument("--mute-audio") }
+  end
 
   # 1 項目 1200ms（先頭は 1.5 倍の 1800ms）、安定待ち 150ms、完了表示 1000ms
   FAST_SETTINGS = { stepMs: 1200, refractoryMs: 150, doneMs: 1000 }.freeze
@@ -708,7 +711,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     end
   end
 
-  # 偽の推論は、カメラのコントローラ（まだ無い）の代わりに、本物と同じイベントで結果を流す（install_fake_camera）
+  # 偽の推論は、カメラのコントローラの代わりに、本物と同じイベントで結果を流す（install_fake_camera。カメラのコントローラ自体は blink_camera_spec.rb で通す）
   describe "カメラ中（偽の推論）" do
     it "目を閉じたままの間は、光っている項目が変わらない（閉眼中・決定待ちのあいだは待ちを出さない）。開けると同じ項目の残りから続く" do
       start_camera_scan

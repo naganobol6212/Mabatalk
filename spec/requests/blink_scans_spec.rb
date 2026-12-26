@@ -112,6 +112,7 @@ RSpec.describe "まばたきスキャン画面", type: :request do
         expect(start_button).to be_nil
         expect(scan_items).to be_empty
         expect(page.at_css("[data-controller~='scan']")).to be_nil
+        expect(page.at_css("[data-controller~='camera-switch']")).to be_nil
       end
 
       it "ゲストから見て 0 件（ユーザーの非公開の定型文しか無い共有カテゴリ）でも、始められない" do
@@ -176,6 +177,35 @@ RSpec.describe "まばたきスキャン画面", type: :request do
         get message_category_blink_scan_path(shared_category)
 
         expect(page.at_css("[data-controller~='scan']")["data-scan-url-value"]).to eq(message_logs_path)
+      end
+    end
+
+    describe "カメラ（まばたき入力）の欄" do
+      def camera
+        page.at_css("[data-controller~='camera-switch']")
+      end
+
+      it "「音を確かめて開始」があり、キー・タップの「開始」も今までどおりある" do
+        get message_category_blink_scan_path(shared_category)
+
+        expect(camera.at_css("button[data-action~='camera-switch#soundCheck']").text.strip).to eq(I18n.t("blink_scans.show.camera.sound_check"))
+        expect(start_button).to be_present
+      end
+
+      it "推論の Worker はハッシュ付きの assets から、WASM とモデルは版付きの /mediapipe/ から読む（同じサイトの中だけ）" do
+        get message_category_blink_scan_path(shared_category)
+
+        expect(camera["data-camera-switch-worker-url-value"]).to match(%r{\A/assets/face_worker-\h+\.js\z})
+        expect(camera["data-camera-switch-wasm-base-value"]).to eq("/mediapipe/tasks-vision/1.2.3/wasm")
+        expect(camera["data-camera-switch-model-url-value"]).to eq("/mediapipe/models/face_landmarker-float16-1.task")
+      end
+
+      it "映像は端末の中だけで使い、保存も送信もしないことを、カメラを使う前に出す" do
+        get message_category_blink_scan_path(shared_category)
+
+        expect(camera.text).to include(I18n.t("blink_scans.show.camera.privacy"))
+        expect(camera.at_css("video")["playsinline"]).not_to be_nil
+        expect(camera.at_css("video")["muted"]).not_to be_nil
       end
     end
 
