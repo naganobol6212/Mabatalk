@@ -182,6 +182,9 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
   # 光り始めの直後は開眼の確かめ（準備中 300ms）が済んでいないことがあるので、少し待ってから閉じる
   def long_blink_on(selector)
     expect(page).to have_css(selector, wait: 15)
+    # 練習中は、開眼を確かめ終わる（「目を開けて、少し待ってください」などの案内が消える）まで待つ。
+    # 遅い CI では結果の届く間隔が空き、0.4 秒では開眼の確かめが済まないことがあった
+    expect(page).to have_no_css("[data-camera-switch-target='practiceHint']:not([hidden])", wait: 10)
     sleep 0.4
     set_eyes(CLOSED)
     sleep 1.1
