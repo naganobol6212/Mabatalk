@@ -807,6 +807,13 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
 
   # カメラが無い今の本番と同じ: キー操作だけで動き、待ちの表示は出ない
   describe "キー操作だけ（カメラなし）の時" do
+    it "確認の画面に、まばたきの選び方の案内は出さない" do
+      start_scan
+      choose_tea
+      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+      expect(page).to have_no_content(t("confirm_blink_hint"))
+    end
+
     it "待ちの理由も、待ちの見た目も出ない" do
       start_scan
       wait_until_highlighted_once([ tea.key, water.key, "scan:pause" ])

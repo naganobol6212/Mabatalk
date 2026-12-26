@@ -30,3 +30,6 @@ application.register("password-whitespace", PasswordWhitespaceController)
 
 import ScanController from "./scan_controller"
 application.register("scan", ScanController)
+
+import SoundNoticeController from "./sound_notice_controller"
+application.register("sound-notice", SoundNoticeController)
