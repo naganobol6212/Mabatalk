@@ -672,6 +672,71 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     end
   end
 
+  # 読み上げ（speechSynthesis）は偽物にして、読んだ文と止めた回数を控える。voices は声の一覧（空なら一覧がまだ届いていない）
+  def install_speech(voices: [])
+    page.execute_script(<<~JS, voices)
+      const voices = arguments[0]
+      window.spoken = []
+      window.speechCancels = 0
+      speechSynthesis.getVoices = () => voices
+      speechSynthesis.cancel = () => { window.speechCancels++ }
+      speechSynthesis.speak = (utterance) => { window.spoken.push({ text: utterance.text, lang: utterance.lang, cancelsBefore: window.speechCancels }) }
+    JS
+  end
+
+  def spoken
+    page.evaluate_script("window.spoken")
+  end
+
+  describe "選んだ文の読み上げ" do
+    it "「はい」で決まると、記録の成否と関係なく、前の読み上げを止めてから ja-JP で 1 回読む。送り直しでは読まず、「もう一度読む」で読み直す" do
+      start_scan
+      install_speech
+      page.execute_script(<<~JS)
+        const realFetch = window.fetch.bind(window)
+        let sent = 0
+        window.fetch = async (url, options) => {
+          sent += 1
+          if (sent === 1) throw new TypeError("返事が届かなかった（テスト）")
+          return realFetch(url, options)
+        }
+      JS
+      send_tea
+
+      expect(page).to have_content(t("unknown.title"), wait: 10)
+      expect(spoken).to eq([ { "text" => "おちゃ", "lang" => "ja-JP", "cancelsBefore" => 1 } ])
+      expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+
+      click_button t("announce_again")
+      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ おちゃ])
+
+      click_button t("unknown.retry")
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(spoken.size).to eq(2)
+    end
+
+    it "日本語の声が無い時は読まず、選んだ文を大きく出す。スキャンに戻ると消える" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [ { lang: "en-US", name: "English", localService: true } ])
+      send_tea
+
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ")
+      expect(spoken).to eq([])
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+    end
+
+    it "「いいえ」で取り消した時は読まない" do
+      start_scan
+      install_speech
+      choose_tea
+      select_when_highlighted("confirm:no")
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(spoken).to eq([])
+    end
+  end
+
   # カメラが無い今の本番と同じ: キー操作だけで動き、待ちの表示は出ない
   describe "キー操作だけ（カメラなし）の時" do
     it "待ちの理由も、待ちの見た目も出ない" do

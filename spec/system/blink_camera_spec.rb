@@ -30,6 +30,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
   #   カメラ … 色が変わり続けるキャンバスの映像（deny: true なら許可されない）
   #   推論   … 偽の Worker。目の閉じ具合・顔の有無はテストが決め（set_eyes / set_face）、受け取った画像は閉じる。
   #            fail に入れた delegate（"GPU" / "CPU"）では準備に失敗する
+  #   読み上げ … 読んだ文を控える（window.spoken）
   # 作った Worker・止めた Worker・カメラの track を控える（window.fakeCam）。
   # 端末に残した調整値は、テストをまたいで残るので消しておく（前回の調整を試すテストは saved: true で残す）
   def open_camera_scan(deny: false, fail: [], saved: false)
@@ -93,6 +94,10 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         }
         return worker
       }
+      window.spoken = []
+      speechSynthesis.getVoices = () => []
+      speechSynthesis.cancel = () => {}
+      speechSynthesis.speak = (utterance) => { window.spoken.push(utterance.text) }
       fake.set = (changes) => {
         Object.assign(fake, changes)
         for (const worker of fake.workers) if (!worker.stopped) worker.postMessage({ type: "fake", state: state() })
@@ -210,6 +215,26 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     long_blink_on(highlighted(water.key))
     expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
     expect(fake_cam["running"]).to eq(1)
+
+    # 「はい」もまばたきで選ぶと、選んだ文を読む（「音を確かめて開始」で試しに読んだ文のあと）
+    long_blink_on(highlighted("confirm:yes"))
+    expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
+    expect(page.evaluate_script("window.spoken")).to eq([ t("camera.speech_trial"), "みず" ])
+  end
+
+  it "音が聞こえないまま進むと、選んだ文は読まずに大きく出す" do
+    open_camera_scan
+    tap_camera(t("camera.sound_check"))
+    tap_camera(t("camera.sound_no"))
+    tap_camera(t("camera.sound_skip"))
+    calibrate_eyes
+    tap_camera(t("camera.practice.start_scan"))
+    long_blink_on(highlighted(water.key))
+    long_blink_on(highlighted("confirm:yes"))
+
+    expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
+    expect(page).to have_css("[data-scan-target='spokenFallback']", text: "みず")
+    expect(page.evaluate_script("window.spoken")).to eq([ t("camera.speech_trial") ])
   end
 
   it "調整値を残さない選択にすると、端末に保存しない" do
