@@ -684,9 +684,10 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
   # （ふだんは端末の中の日本語の声が 1 つある。偽の声を指定できるよう、SpeechSynthesisUtterance も偽物にする）
   LOCAL_JA_VOICE = { lang: "ja-JP", name: "Kyoko", localService: true }.freeze
 
-  def install_speech(voices: [ LOCAL_JA_VOICE ])
-    page.execute_script(<<~JS, voices)
-      const voices = arguments[0]
+  # error を渡すと、読み始めたあとに読み上げが失敗した（utterance.onerror に { error } が届いた）ことにする
+  def install_speech(voices: [ LOCAL_JA_VOICE ], error: nil)
+    page.execute_script(<<~JS, voices, error)
+      const [voices, error] = arguments
       window.spoken = []
       window.speechCancels = 0
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
@@ -694,6 +695,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       speechSynthesis.cancel = () => { window.speechCancels++ }
       speechSynthesis.speak = (utterance) => {
         window.spoken.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name ?? null, cancelsBefore: window.speechCancels })
+        if (error) setTimeout(() => utterance.onerror?.({ error }), 50)
       }
     JS
   end
@@ -757,6 +759,27 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
 
       expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
       expect(spoken).to eq([])
+    end
+
+    it "読み上げが拒まれた・失敗した時（utterance の error）は、選んだ文を大きく出す" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(error: "not-allowed")
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ])
+    end
+
+    it "前の読み上げを止めた時の canceled・interrupted は失敗と数えず、大きく出さない" do
+      %w[canceled interrupted].each do |error|
+        start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+        install_speech(error: error)
+        send_tea
+
+        expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+        sleep 0.3
+        expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+      end
     end
 
     it "「いいえ」で取り消した時は読まない" do
