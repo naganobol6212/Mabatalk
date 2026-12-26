@@ -30,10 +30,12 @@
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
            data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped camera-switch:setup@document->scan#cameraSetup camera-switch:lost@document->scan#cameraLost">
 
-                <%# カメラを使わずに始めるボタン。まばたきで選ぶ時の「音を確かめて開始」と取り違えないよう、目立たない見た目にする。
+        <%# ボタンの色: 塗りは MabaTalk の暖色（amber-700。白い文字との明るさの差 5:1）。サイト全体の primary は変えない。
+            光っている項目の枠（ring-amber-600）は白いカードの太い枠なので、塗りのボタンとは形で見分けられる %>
+        <%# カメラを使わずに始めるボタン。まばたきで選ぶ時の「音を確かめて開始」と取り違えないよう、目立たない見た目にする。
             カメラの準備から練習が終わるまでは出さない（scan_controller の cameraSetup） %>
         <div class="flex gap-4">
-          <button type="button" class="btn btn-lg btn-outline text-xl" data-scan-target="startButton" data-action="scan#start">
+          <button type="button" class="btn btn-lg btn-outline border-amber-700 text-amber-800 hover:bg-amber-50 hover:border-amber-800 focus-visible:outline-amber-800 text-xl" data-scan-target="startButton" data-action="scan#start">
             <%= t(".start") %>
           </button>
           <button type="button" class="btn btn-lg text-xl" data-scan-target="stopButton" data-action="scan#stop" hidden>
@@ -59,7 +61,7 @@
 
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
             <p class="text-base text-stone-700"><%= t(".camera.privacy") %></p>
-            <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
+            <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
             <label class="label cursor-pointer gap-2 text-base text-stone-700">
               <input type="checkbox" class="checkbox" data-camera-switch-target="keepCalibration" checked>
               <%= t(".camera.keep_calibration") %>
@@ -69,7 +71,7 @@
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="sound" hidden>
             <p class="text-2xl font-bold text-stone-900"><%= t(".camera.sound_question") %></p>
             <div class="flex flex-wrap justify-center gap-4">
-              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#soundDone"><%= t(".camera.sound_yes") %></button>
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundDone"><%= t(".camera.sound_yes") %></button>
               <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#soundNotHeard"><%= t(".camera.sound_no") %></button>
             </div>
             <div class="flex flex-col items-center gap-3" data-camera-switch-target="soundHelp" hidden>
@@ -92,7 +94,7 @@
             </p>
             <p class="text-base text-stone-700"><%= t(".camera.previous_help") %></p>
             <div class="flex flex-wrap justify-center gap-4">
-              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#usePrevious"><%= t(".camera.previous_use") %></button>
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#usePrevious"><%= t(".camera.previous_use") %></button>
               <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#recalibrate"><%= t(".camera.previous_redo") %></button>
             </div>
           </div>
@@ -101,7 +103,7 @@
             <p class="text-base text-stone-700" data-camera-switch-target="staleNote" hidden><%= t(".camera.calibration.stale") %></p>
             <div class="flex flex-col items-center gap-4" data-camera-switch-target="calibrationStep" data-phase="intro" hidden>
               <p class="text-xl text-stone-800"><%= t(".camera.calibration.intro") %></p>
-              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.start") %></button>
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.start") %></button>
             </div>
             <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="open" hidden><%= t(".camera.calibration.open") %></p>
             <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="closed" hidden><%= t(".camera.calibration.closed") %></p>
@@ -110,7 +112,7 @@
                 <p class="text-xl text-stone-800" data-camera-switch-target="calibrationError" data-reason="<%= reason %>" hidden><%= t(".camera.calibration.failed.#{reason.underscore}") %></p>
               <% end %>
               <div class="flex flex-wrap justify-center gap-4">
-                <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.retry") %></button>
+                <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.retry") %></button>
                 <% %w[right left].each do |eye| %>
                   <button type="button" class="btn btn-lg text-xl" data-camera-switch-target="suggestedEye" data-action="camera-switch#useSuggestedEye" data-camera-switch-eye-param="<%= eye %>" hidden><%= t(".camera.calibration.use_eye.#{eye}") %></button>
                 <% end %>
@@ -136,7 +138,7 @@
             <%# 練習中の目の様子の手がかり（ポンが鳴らない＝まだ受け付けていない、を伝える） %>
             <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="noface" hidden><%= t(".wait.noface") %></p>
             <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="arming rest refractory" hidden><%= t(".camera.practice.hint_wait") %></p>
-            <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startScan"><%= t(".camera.practice.start_scan") %></button>
+            <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startScan"><%= t(".camera.practice.start_scan") %></button>
           </div>
 
           <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="running" hidden>
@@ -227,7 +229,7 @@
             <%= t(".unknown.target_html", name: tag.span(data: { scan_target: "pendingName" })) %>
           </p>
           <p class="text-base text-stone-700"><%= t(".unknown.help") %></p>
-          <button type="button" class="btn btn-lg btn-primary text-xl" data-action="scan#retry"><%= t(".unknown.retry") %></button>
+          <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="scan#retry"><%= t(".unknown.retry") %></button>
           <div class="flex flex-col items-center gap-2" data-scan-target="repeatedNote" hidden>
             <p class="text-base text-stone-700"><%= t(".unknown.repeated") %></p>
             <% if user_signed_in? %>
@@ -241,7 +243,7 @@
           <% %w[conflict not_found reload unauthorized forbidden rate_limited].each do |reason| %>
             <p class="text-xl text-stone-800" data-scan-target="haltReason" data-reason="<%= reason.camelize(:lower) %>" hidden><%= t(".halted.#{reason}") %></p>
           <% end %>
-          <button type="button" class="btn btn-lg btn-primary text-xl" data-action="scan#reload"><%= t(".halted.reload_button") %></button>
+          <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="scan#reload"><%= t(".halted.reload_button") %></button>
         </div>
       </div>
     <% end %>
