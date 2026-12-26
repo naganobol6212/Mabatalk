@@ -74,5 +74,23 @@ export const CALIBRATION = Object.freeze({
   minFrames: 30,
   // ばらつきの重なりを見る時、開いた目は上位 1 割、閉じた目は下位 1 割を外れ値として除く
   // （40 件なら 4 件ずつ。件数 × 0.1 の端数は切り捨て）
-  outlierRatio: 0.1
+  outlierRatio: 0.1,
+  // 開いた目・閉じた目をそれぞれ測る長さ（設計書の 3 秒）と、合図の音のあと測り始めるまでの待ち
+  // （音を聞いてから目を動かす間。待ちは仮の値で、実機で決め直す）
+  measureMs: 3000,
+  settleMs: 700,
+  // 保存値に入れる、調整のやり方とモデルの版。版が変わった保存値は使わない（checkSavedCalibration）
+  method: "open-closed-3s",
+  modelVersion: "face_landmarker-float16-1@tasks-vision-1.2.3"
+})
+
+// カメラと推論（camera_switch_controller）。利用者が調整しない値
+export const CAMERA = Object.freeze({
+  // 推論へ画像を送る間隔の下限（毎秒 15 回が目標。前の推論の結果が届くまで次は送らない）
+  frameIntervalMs: 66,
+  // 送った画像の結果がこれだけ届かなければ、待つのをやめて次を送る。
+  // 判定の見張り（結果が 500ms 来なければ準備中へ）は、これとは別に blink_switch が持つ
+  resultTimeoutMs: 2000,
+  // 最初の読み込み（WASM とモデル）をこれだけ待つ。過ぎたら読み込みに失敗したとみなす（仮の値）
+  loadTimeoutMs: 90000
 })
