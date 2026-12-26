@@ -6,7 +6,10 @@ require 'support/chrome_reset_fallback'
 # 時間は画面の data 属性（data-scan-settings-value）で短くするが、表示の切り替わりは待つ（sleep に頼らない）。
 # 押すのは「光り始めてすぐ」の時だけにして、光っているのを見てから押すまでのあいだに次へ移る競合をなくす。
 RSpec.describe "まばたきスキャン画面で選んで伝える", type: :system do
-  before { driven_by :selenium_chrome_headless }
+  # 合図の音・読み上げを、テストを動かしている Mac から出さない（Chrome を必ず消音で起動する）
+  before do
+    driven_by(:selenium, using: :headless_chrome) { |options| options.add_argument("--mute-audio") }
+  end
 
   # 1 項目 1200ms（先頭は 1.5 倍の 1800ms）、安定待ち 150ms、完了表示 1000ms
   FAST_SETTINGS = { stepMs: 1200, refractoryMs: 150, doneMs: 1000 }.freeze

@@ -6,7 +6,10 @@ require 'support/chrome_reset_fallback'
 # スキャンとのイベントのやりとり・調整・練習・端末に残す調整値は本物を通す。
 # 画面の側にテスト用の入口は作らない（Worker の URL の data 属性を、偽の Worker の URL に書き換えるだけ）。
 RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
-  before { driven_by :selenium_chrome_headless }
+  # 合図の音・読み上げを、テストを動かしている Mac から出さない（Chrome を必ず消音で起動する）
+  before do
+    driven_by(:selenium, using: :headless_chrome) { |options| options.add_argument("--mute-audio") }
+  end
 
   # 1 項目 1200ms（先頭は 1800ms）、安定待ち 300ms、完了表示 2000ms。保持 800ms・準備 300ms などは初期値
   SETTINGS = { stepMs: 1200, refractoryMs: 300, doneMs: 2000 }.freeze
