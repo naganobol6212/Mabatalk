@@ -101,6 +101,11 @@ function toPaused(state) {
   return enter(state, { mode: "paused", index: 0, rounds: 0, remainingMs: 0 })
 }
 
+// 呼び出し側の都合で休止にする（カメラが途中で止まった時など）。確認の途中の候補は持ち越さない。すでに休止なら、そのまま
+export function pauseScan(state) {
+  return state.mode === "paused" ? state : toPaused(state)
+}
+
 const onSelect = {
   scanning(state, key, settings, events) {
     const item = state.items.find((candidate) => candidate.key === key)

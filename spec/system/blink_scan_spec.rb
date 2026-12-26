@@ -6,7 +6,10 @@ require 'support/chrome_reset_fallback'
 # 時間は画面の data 属性（data-scan-settings-value）で短くするが、表示の切り替わりは待つ（sleep に頼らない）。
 # 押すのは「光り始めてすぐ」の時だけにして、光っているのを見てから押すまでのあいだに次へ移る競合をなくす。
 RSpec.describe "まばたきスキャン画面で選んで伝える", type: :system do
-  before { driven_by :selenium_chrome_headless }
+  # 合図の音・読み上げを、テストを動かしている Mac から出さない（Chrome を必ず消音で起動する）
+  before do
+    driven_by(:selenium, using: :headless_chrome) { |options| options.add_argument("--mute-audio") }
+  end
 
   # 1 項目 1200ms（先頭は 1.5 倍の 1800ms）、安定待ち 150ms、完了表示 1000ms
   FAST_SETTINGS = { stepMs: 1200, refractoryMs: 150, doneMs: 1000 }.freeze
@@ -33,6 +36,11 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     visit message_category_blink_scan_path(category)
     page.execute_script(<<~JS, settings.to_json)
       document.querySelector("[data-controller~='scan']").setAttribute("data-scan-settings-value", arguments[0])
+      // 本物の声を Mac から出さない（--mute-audio でも消えないことがある）。声が無い端末と同じにする。
+      // 読み上げを確かめるテストは install_speech で差し替える
+      speechSynthesis.getVoices = () => []
+      speechSynthesis.cancel = () => {}
+      speechSynthesis.speak = () => {}
     JS
     watch_highlights
     watch_waits
@@ -689,9 +697,10 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
   # （ふだんは端末の中の日本語の声が 1 つある。偽の声を指定できるよう、SpeechSynthesisUtterance も偽物にする）
   LOCAL_JA_VOICE = { lang: "ja-JP", name: "Kyoko", localService: true }.freeze
 
-  def install_speech(voices: [ LOCAL_JA_VOICE ])
-    page.execute_script(<<~JS, voices)
-      const voices = arguments[0]
+  # error を渡すと、読み始めたあとに読み上げが失敗した（utterance.onerror に { error } が届いた）ことにする
+  def install_speech(voices: [ LOCAL_JA_VOICE ], error: nil)
+    page.execute_script(<<~JS, voices, error)
+      const [voices, error] = arguments
       window.spoken = []
       window.speechCancels = 0
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
@@ -699,6 +708,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       speechSynthesis.cancel = () => { window.speechCancels++ }
       speechSynthesis.speak = (utterance) => {
         window.spoken.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name ?? null, cancelsBefore: window.speechCancels })
+        if (error) setTimeout(() => utterance.onerror?.({ error }), 50)
       }
     JS
   end
@@ -762,6 +772,27 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
 
       expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
       expect(spoken).to eq([])
+    end
+
+    it "読み上げが拒まれた・失敗した時（utterance の error）は、選んだ文を大きく出す" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(error: "not-allowed")
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ])
+    end
+
+    it "前の読み上げを止めた時の canceled・interrupted は失敗と数えず、大きく出さない" do
+      %w[canceled interrupted].each do |error|
+        start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+        install_speech(error: error)
+        send_tea
+
+        expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+        sleep 0.3
+        expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+      end
     end
 
     it "「いいえ」で取り消した時は読まない" do

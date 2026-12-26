@@ -8,6 +8,7 @@
 //   pon    … 保持時間に届いた（長いまばたきを受け付けた）。本人向けの「届いた」の合図はこれ 1 つ
 //   cue    … 調整の区切り（「目を開けて」「目を閉じて」の始め）
 //   finish … 調整の終わり（短く 2 回）
+//   alert  … カメラでスキャン中に、カメラ・読み取りが途中で止まって休止した（介助者を呼ぶ。低い音を長めに 2 回）
 //
 // 読み上げ:
 // prepareSpeech … 声の一覧を読み、遅れて届いた時も選び直す（voiceschanged）。何度呼んでもよい
@@ -18,12 +19,15 @@
 //   読む文が外へ送られるので使わない（声を指定しないと、ブラウザがネット経由の声を選ぶことがある）
 //   iPad は、最初の読み上げをタップの中で行わないと話し始めない見込み。「音を確かめて開始」の試しの読み上げがそれを兼ねる
 //   読み終わった時（失敗も）に合図の音を起こし直す（読み上げで音が止まったままにならないように）
+//   読み始めたあとで拒まれた・失敗した時（utterance の error）は onFailed を呼ぶ（呼ぶ側が文を大きく出す）。
+//   前の読み上げを自分で止めた時に届く canceled・interrupted は、失敗と数えない
 // stopSpeech    … 読み上げを止める（画面が隠れた・ページを離れる時）
 
 const SOUNDS = {
   pon: [{ frequency: 880, at: 0, ms: 160 }],
   cue: [{ frequency: 660, at: 0, ms: 120 }],
-  finish: [{ frequency: 660, at: 0, ms: 100 }, { frequency: 660, at: 0.18, ms: 100 }]
+  finish: [{ frequency: 660, at: 0, ms: 100 }, { frequency: 660, at: 0.18, ms: 100 }],
+  alert: [{ frequency: 440, at: 0, ms: 300 }, { frequency: 440, at: 0.45, ms: 300 }]
 }
 const VOLUME = 0.35
 
@@ -110,7 +114,9 @@ export function setSpeechHeard(heard) {
   speechHeard = heard
 }
 
-export function speak(text) {
+const NOT_FAILURES = ["canceled", "interrupted"]
+
+export function speak(text, { onFailed } = {}) {
   if (!speechSupported() || !speechHeard || !text) return false
   // 声の一覧は遅れて届くことがあるので、読むたびに選び直す
   prepareSpeech()
@@ -121,7 +127,10 @@ export function speak(text) {
     utterance.lang = "ja-JP"
     utterance.voice = voice
     utterance.onend = wakeSound
-    utterance.onerror = wakeSound
+    utterance.onerror = (event) => {
+      wakeSound()
+      if (!NOT_FAILURES.includes(event?.error)) onFailed?.()
+    }
     window.speechSynthesis.speak(utterance)
     return true
   } catch {

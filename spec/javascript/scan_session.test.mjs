@@ -46,6 +46,8 @@ function driver({ items = ITEMS, overrides = {} } = {}) {
     suspend() { return apply({ type: "suspend" }) },
     resume() { return apply({ type: "resume" }) },
     retry() { return apply({ type: "retry" }) },
+    camera(status) { return apply({ type: "camera", status }) },
+    lost() { return apply({ type: "cameraLost" }) },
     press(now) { return apply({ type: "switch", ...source.press(now, d.highlighted) }) },
     tick(now) { return apply({ type: "switch", ...source.tick(now) }) },
     run(from, to) {
@@ -996,4 +998,89 @@ test("カメラの状態: off・starting・running 以外は捨てる。どの�
   d.result(yesAt + 100, SAVED)
   assert.equal(d.screen, "done")
   assert.equal(d.wait, null, "完了表示でも出さない")
+})
+
+// ---- カメラが途中で止まった（cameraLost） ----
+// カメラでスキャン中に、カメラ・Worker が途中で止まった時。キーの時計で黙って進めず、休止にする。
+// 再開は、休止中の決定（タップ・キー、またはカメラを取り直したあとの長いまばたき）。
+// 画面側は cameraLost を受け取ったあとに camera: off を渡す（時計の持ち主がキーに戻る）。ここではキーの入力源でつなぐ
+
+test("カメラが止まった: スキャン中なら休止にし、cameraLost を出す。キーの時計では進まない", () => {
+  const d = driver()
+  d.start()
+  const bAt = d.runUntil(0, () => d.highlighted === "b")
+  d.lost()
+  d.camera("off")
+  assert.equal(d.screen, "paused")
+  assert.equal(d.view.cameraLost, true)
+  assert.equal(d.highlighted, null)
+  d.run(bAt + 50, bAt + 30000)
+  assert.equal(d.screen, "paused", "30 秒たっても休止のまま")
+  assert.equal(d.sends.length, 0)
+})
+
+test("カメラが止まった: 確認の途中でも休止にし、候補は持ち越さない（送らない）", () => {
+  const d = driver()
+  const yesAt = atYes(d)
+  d.lost()
+  assert.equal(d.screen, "paused")
+  assert.equal(d.view.pendingKey, null)
+  d.run(yesAt + 50, yesAt + 10000)
+  assert.equal(d.sends.length, 0)
+})
+
+test("カメラが止まった: 休止中のタップ・キーで先頭から再開し、cameraLost は消える", () => {
+  const d = driver()
+  d.start()
+  d.runUntil(0, () => d.highlighted === "b")
+  d.lost()
+  d.camera("off")
+  d.press(10000)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.view.cameraLost, false)
+})
+
+test("カメラが止まった: カメラを取り直す（starting）と cameraLost は消えるが、休止のまま（長いまばたきか、タップ・キーで再開する）", () => {
+  const d = driver()
+  d.start()
+  d.lost()
+  d.camera("off")
+  d.camera("starting")
+  assert.equal(d.view.cameraLost, false)
+  assert.equal(d.screen, "paused")
+})
+
+test("カメラが止まった: 送信中に止まっても送信はそのまま。完了表示のあとはスキャンに戻らず休止にする", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.lost()
+  d.camera("off")
+  assert.equal(d.screen, "sending")
+  d.result(yesAt + 100, SAVED)
+  assert.equal(d.screen, "done")
+  d.run(yesAt + 150, yesAt + 4500)
+  assert.equal(d.screen, "paused")
+  assert.equal(d.view.cameraLost, true)
+  assert.equal(d.sends.length, 1)
+})
+
+test("カメラが止まった: 介助者が「停止」してから開始し直すと、ふつうにスキャンする", () => {
+  const d = driver()
+  d.start()
+  d.lost()
+  d.stop()
+  assert.equal(d.screen, "idle")
+  assert.equal(d.view.cameraLost, false)
+  d.start()
+  assert.equal(d.screen, "scanning")
+})
+
+test("カメラが止まった: 止まっている時（idle）に届いても何もしない", () => {
+  const d = driver()
+  d.lost()
+  assert.equal(d.screen, "idle")
+  d.start()
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.view.cameraLost, false)
 })
