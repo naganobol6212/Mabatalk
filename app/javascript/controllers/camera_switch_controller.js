@@ -4,7 +4,7 @@ import { calibrate, checkSavedCalibration, settingsFromCalibration, toSavedCalib
 import { toBlinkFrame } from "../blink/face_summary.js"
 import { createPractice } from "../blink/practice.js"
 import { timingSettings } from "../blink/scan_session.js"
-import { playSound, prepareSound, wakeSound } from "../blink/sound.js"
+import { playSound, prepareSound, prepareSpeech, setSpeechHeard, speak, wakeSound } from "../blink/sound.js"
 
 // まばたき入力のカメラ。カメラ・推論（module Worker）・撮る時の札付け・停止と再開・
 // 「音を確かめて開始」から調整・練習までの流れを受け持つ。
@@ -50,7 +50,7 @@ export default class extends Controller {
     "calibrationStep", "calibrationError", "suggestedEye", "staleNote",
     "practiceStep", "practiceNote", "practiceHint", "practiceItem", "restartButton"
   ]
-  static values = { workerUrl: String, wasmBase: String, modelUrl: String, settings: Object }
+  static values = { workerUrl: String, wasmBase: String, modelUrl: String, speechTrial: String, settings: Object }
   static classes = ["highlight"]
 
   connect() {
@@ -71,10 +71,10 @@ export default class extends Controller {
 
   // ---- 介助者の操作 ----
 
-  // 「音を確かめて開始」。このタップの中で音を準備して、試しに鳴らす（読み上げの準備も、ここに並べて足す）
+  // 「音を確かめて開始」。このタップの中で音と読み上げを準備して、試しに「ポン」と「これから始めます」を出す
+  // （iPad は、タップの中で一度読まないと、あとで読み上げが始まらない見込み）
   soundCheck() {
-    prepareSound()
-    playSound("pon")
+    this.trySound()
     // 前のスキャン（キー・タップ）が動いていれば止める。カメラの準備中に、ほかの入力でスキャンが進まないように
     this.dispatch("stop")
     this.soundHelpTarget.hidden = true
@@ -82,18 +82,31 @@ export default class extends Controller {
   }
 
   soundAgain() {
+    this.trySound()
+  }
+
+  trySound() {
     prepareSound()
+    prepareSpeech()
+    setSpeechHeard(true)
     playSound("pon")
+    speak(this.speechTrialValue)
   }
 
   soundNotHeard() {
     this.soundHelpTarget.hidden = false
   }
 
-  // 聞こえた・音なしで進む（介助者が声で合図する）。どちらもカメラの準備へ
+  // 聞こえた。カメラの準備へ
   soundDone() {
     wakeSound()
     this.acquire({ forScan: false })
+  }
+
+  // 聞こえないまま進む（介助者が声で合図する）。選んだ文は読み上げず、画面に大きく出す
+  soundSkip() {
+    setSpeechHeard(false)
+    this.soundDone()
   }
 
   usePrevious() {

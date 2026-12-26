@@ -55,6 +55,7 @@
                  data-camera-switch-worker-url-value="<%= asset_path("face_worker.js") %>"
                  data-camera-switch-wasm-base-value="/mediapipe/tasks-vision/1.2.3/wasm"
                  data-camera-switch-model-url-value="/mediapipe/models/face_landmarker-float16-1.task"
+                 data-camera-switch-speech-trial-value="<%= t(".camera.speech_trial") %>"
                  data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
                  data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
           <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
@@ -79,7 +80,7 @@
               <p class="text-base text-stone-800"><%= t(".camera.sound_help") %></p>
               <div class="flex flex-wrap justify-center gap-4">
                 <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundAgain"><%= t(".camera.sound_again") %></button>
-                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundDone"><%= t(".camera.sound_skip") %></button>
+                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundSkip"><%= t(".camera.sound_skip") %></button>
               </div>
             </div>
           </div>
@@ -211,6 +212,10 @@
           </p>
         </div>
 
+        <%# 選んだ文を読み上げられない・聞こえない時の代わり。決めたあとの表示のあいだ、名前を大きく出す（scan_controller の render） %>
+        <p class="w-full rounded-2xl border-4 border-amber-500 bg-white p-8 text-6xl font-bold text-stone-900 text-center leading-tight break-words scroll-mt-20 scroll-mb-28"
+           role="status" data-scan-target="spokenFallback" hidden></p>
+
         <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="sending" hidden>
           <%= t(".sending_html", name: tag.span(data: { scan_target: "pendingName" })) %>
         </p>
@@ -224,6 +229,10 @@
         </div>
 
         <%# ここから下は介助者向け %>
+        <div class="flex justify-center" data-scan-target="panel" data-screens="sending done unknown halted" hidden>
+          <button type="button" class="btn btn-lg text-lg" data-action="scan#announceAgain"><%= t(".announce_again") %></button>
+        </div>
+
         <div class="w-full rounded-2xl border-2 border-amber-300 bg-amber-50 p-6 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" role="alert" data-scan-target="panel" data-screens="unknown" hidden>
           <p class="text-3xl font-bold text-stone-900"><%= t(".unknown.title") %></p>
           <p class="text-xl text-stone-800">

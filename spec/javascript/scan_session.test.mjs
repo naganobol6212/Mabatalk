@@ -40,6 +40,7 @@ function driver({ items = ITEMS, overrides = {} } = {}) {
     get screen() { return d.view.screen },
     get highlighted() { return d.view.highlightedKey },
     get sends() { return effects.filter((effect) => effect.type === "send") },
+    get announces() { return effects.filter((effect) => effect.type === "announce") },
     start() { return apply({ type: "start" }) },
     stop() { return apply({ type: "stop" }) },
     suspend() { return apply({ type: "suspend" }) },
@@ -249,6 +250,37 @@ test("ゲストの記録（履歴に残らない）も完了表示になり、�
   const yesAt = sending(d)
   d.result(yesAt + 200, { kind: "saved", name: "おちゃ", savedToHistory: false })
   assert.deepEqual(d.view.done, { name: "おちゃ", savedToHistory: false })
+})
+
+test("「はい」で決まった時に、選んだ定型文を読み上げる合図（announce）を 1 回だけ出す。送信より前に出す", () => {
+  const d = driver()
+  sending(d)
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b" }])
+  const kinds = d.effects.map((effect) => effect.type).filter((type) => type === "announce" || type === "send")
+  assert.deepEqual(kinds, ["announce", "send"])
+})
+
+test("読み上げの合図は記録の成否と関係ない。送り直し・完了・「確認できません」では出し直さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.result(yesAt + 10000, { kind: "unknown" })
+  d.retry()
+  d.result(yesAt + 20000, SAVED)
+  d.run(yesAt + 20050, yesAt + 30000)
+  assert.equal(d.announces.length, 1)
+})
+
+test("「いいえ」で取り消した時・確認の時間切れでは、読み上げの合図を出さない", () => {
+  const d = driver()
+  d.start()
+  d.run(0, 3000)
+  d.press(3100)
+  const noAt = d.runUntil(3150, () => d.highlighted === CONFIRM_NO)
+  d.press(noAt + 100)
+  assert.equal(d.screen, "scanning")
+  d.press(noAt + 1000)
+  d.run(noAt + 1050, noAt + 30000)
+  assert.deepEqual(d.announces, [])
 })
 
 test("完了のあと、次に選んだ時は新しい送信IDを作る", () => {

@@ -4,7 +4,7 @@ import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
-import { playSound } from "../blink/sound.js"
+import { playSound, prepareSpeech, speak, stopSpeech } from "../blink/sound.js"
 
 // まばたきスキャン画面。状態の進め方は blink/scan_session.js（DOM なし）に任せ、
 // ここは「入力を渡す・時計を回す・記録を送る・画面に出す」だけをする。
@@ -14,6 +14,9 @@ import { playSound } from "../blink/sound.js"
 //   カメラ中         … blink/blink_source.js の createBlinkSource。時計はまばたき判定が持ち、キー・タップは決定だけを足す
 //                      （両方を同じ口に流すと、キーの開眼が続いた区間だけ時計が進み、閉じたままの目でスキャンが進む）
 // どちらの結果も deliver() に渡せば、同じ選択処理（scan_session の switch）に入る。
+//
+// 読み上げ: 「はい」で決まった時（scan_session の announce）に、選んだ定型文の名前を 1 回読む（記録の成否とは別）。
+// 読めない・「聞こえない」と決めた時は、その名前を大きく出す（spokenFallback）。介助者は「もう一度読む」で読み直せる。
 // 入力源へは、いつも今の画面の世代（scanView の generation）を渡す（キーの入力源は使わない。渡さないと世代の変わり目を知れない）。
 // 50ms の tick（syncClock）は 1 本だけ。カメラ中は、その tick がまばたき判定の見張りにもなる（見張りは tick の時だけ働く）。
 //
@@ -49,7 +52,8 @@ const IDLE_VIEW = {
 export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
-    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "cameraLostNote"
+    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback",
+    "cameraLostNote"
   ]
   static values = { url: String, settings: Object }
   static classes = ["highlight", "waiting"]
@@ -65,9 +69,12 @@ export default class extends Controller {
   disconnect() {
     this.apply({ type: "stop" })
     this.session = null
+    stopSpeech()
   }
 
   start() {
+    // 読み上げの声の一覧を読んでおく（キー・タップだけで使う時も、選んだ文を読む）
+    prepareSpeech()
     if (!this.session) this.prepare()
     this.apply({ type: "start" })
     // 押した「開始」ボタンは隠れる。そのあとのキーがスキャン入力になるよう、スキャン領域へフォーカスを移す
@@ -109,10 +116,37 @@ export default class extends Controller {
   }
 
   suspend() {
+    stopSpeech()
     this.apply({ type: "suspend" })
   }
 
+  // 「もう一度読む」。最後に「はい」で決まった定型文を読み直す
+  announceAgain() {
+    if (!this.announced) return
+    this.announced = { ...this.announced, spoken: this.speakAnnounced(this.announced.name) }
+    this.render()
+  }
+
+  announce(flowItemKey) {
+    const name = this.itemTargets.find((item) => item.dataset.key === flowItemKey)?.dataset.name ?? ""
+    this.announced = { name, spoken: this.speakAnnounced(name) }
+  }
+
+  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける
+  speakAnnounced(name) {
+    const turn = (this.speechTurn ?? 0) + 1
+    this.speechTurn = turn
+    return speak(name, {
+      onFailed: () => {
+        if (turn !== this.speechTurn || !this.announced) return
+        this.announced = { ...this.announced, spoken: false }
+        this.render()
+      }
+    })
+  }
+
   visibilityChanged() {
+    if (document.hidden) stopSpeech()
     this.apply({ type: document.hidden ? "suspend" : "resume" })
   }
 
@@ -219,6 +253,7 @@ export default class extends Controller {
     const stepped = stepScanSession(this.session, input)
     this.session = stepped.state
     for (const effect of stepped.effects) {
+      if (effect.type === "announce") this.announce(effect.flowItemKey)
       if (effect.type === "send") this.send(effect)
       if (effect.type === "cancelSend") this.cancelSend?.()
       if (effect.type === "resetInput") this.source.reset()
@@ -280,7 +315,7 @@ export default class extends Controller {
 
   render() {
     const view = this.view
-    const signature = JSON.stringify(view)
+    const signature = JSON.stringify({ view, announced: this.announced })
     if (signature === this.rendered) return
     this.rendered = signature
 
@@ -310,6 +345,12 @@ export default class extends Controller {
     this.guestNoteTarget.hidden = !view.done || view.done.savedToHistory
     this.repeatedNoteTarget.hidden = view.failures < 2
     for (const element of this.haltReasonTargets) element.hidden = element.dataset.reason !== view.haltReason
+    // 読めなかった時の代わり。決めたあとの表示（送信中・完了・確認できません・介助者を呼ぶ）のあいだ、名前を大きく出す
+    const afterChoice = ["sending", "done", "unknown", "halted"].includes(view.screen)
+    for (const element of this.spokenFallbackTargets) {
+      element.hidden = !afterChoice || !this.announced || this.announced.spoken
+      element.textContent = this.announced?.name ?? ""
+    }
 
     // 中身（名前など）を入れ終えて、大きさが決まってから合わせる
     this.keepInView(view)

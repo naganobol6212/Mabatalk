@@ -36,6 +36,11 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     visit message_category_blink_scan_path(category)
     page.execute_script(<<~JS, settings.to_json)
       document.querySelector("[data-controller~='scan']").setAttribute("data-scan-settings-value", arguments[0])
+      // 本物の声を Mac から出さない（--mute-audio でも消えないことがある）。声が無い端末と同じにする。
+      // 読み上げを確かめるテストは install_speech で差し替える
+      speechSynthesis.getVoices = () => []
+      speechSynthesis.cancel = () => {}
+      speechSynthesis.speak = () => {}
     JS
     watch_highlights
     watch_waits
@@ -672,6 +677,118 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       expect(sent.size).to eq(2)
       expect(sent.uniq.size).to eq(1)
       expect(user.message_logs.sole.submission_id).to eq(sent.first)
+    end
+  end
+
+  # 読み上げ（speechSynthesis）は偽物にして、読んだ文・声・止めた回数を控える。voices は声の一覧
+  # （ふだんは端末の中の日本語の声が 1 つある。偽の声を指定できるよう、SpeechSynthesisUtterance も偽物にする）
+  LOCAL_JA_VOICE = { lang: "ja-JP", name: "Kyoko", localService: true }.freeze
+
+  # error を渡すと、読み始めたあとに読み上げが失敗した（utterance.onerror に { error } が届いた）ことにする
+  def install_speech(voices: [ LOCAL_JA_VOICE ], error: nil)
+    page.execute_script(<<~JS, voices, error)
+      const [voices, error] = arguments
+      window.spoken = []
+      window.speechCancels = 0
+      window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+      speechSynthesis.getVoices = () => voices
+      speechSynthesis.cancel = () => { window.speechCancels++ }
+      speechSynthesis.speak = (utterance) => {
+        window.spoken.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name ?? null, cancelsBefore: window.speechCancels })
+        if (error) setTimeout(() => utterance.onerror?.({ error }), 50)
+      }
+    JS
+  end
+
+  def spoken
+    page.evaluate_script("window.spoken")
+  end
+
+  describe "選んだ文の読み上げ" do
+    it "「はい」で決まると、記録の成否と関係なく、前の読み上げを止めてから ja-JP で 1 回読む。送り直しでは読まず、「もう一度読む」で読み直す" do
+      start_scan
+      install_speech
+      page.execute_script(<<~JS)
+        const realFetch = window.fetch.bind(window)
+        let sent = 0
+        window.fetch = async (url, options) => {
+          sent += 1
+          if (sent === 1) throw new TypeError("返事が届かなかった（テスト）")
+          return realFetch(url, options)
+        }
+      JS
+      send_tea
+
+      expect(page).to have_content(t("unknown.title"), wait: 10)
+      expect(spoken).to eq([ { "text" => "おちゃ", "lang" => "ja-JP", "voice" => "Kyoko", "cancelsBefore" => 1 } ])
+      expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+
+      click_button t("announce_again")
+      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ おちゃ])
+
+      click_button t("unknown.retry")
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(spoken.size).to eq(2)
+    end
+
+    it "日本語の声が無い時は読まず、選んだ文を大きく出す。スキャンに戻ると消える" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [ { lang: "en-US", name: "English", localService: true } ])
+      send_tea
+
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ")
+      expect(spoken).to eq([])
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+    end
+
+    it "日本語の声がネット経由のもの（端末の外で読む声）しか無い時も、読まずに大きく出す（選んだ文を外へ送らない）" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [ { lang: "ja-JP", name: "Google 日本語", localService: false } ])
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken).to eq([])
+    end
+
+    it "声の一覧がまだ届いていない時も、ブラウザ任せの声では読まず、大きく出す" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [])
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken).to eq([])
+    end
+
+    it "読み上げが拒まれた・失敗した時（utterance の error）は、選んだ文を大きく出す" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(error: "not-allowed")
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ])
+    end
+
+    it "前の読み上げを止めた時の canceled・interrupted は失敗と数えず、大きく出さない" do
+      %w[canceled interrupted].each do |error|
+        start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+        install_speech(error: error)
+        send_tea
+
+        expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+        sleep 0.3
+        expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+      end
+    end
+
+    it "「いいえ」で取り消した時は読まない" do
+      start_scan
+      install_speech
+      choose_tea
+      select_when_highlighted("confirm:no")
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(spoken).to eq([])
     end
   end
 

@@ -24,6 +24,8 @@
 //                                               介助者が停止するまで cameraLost（scanView にも出す）を持つ
 //
 // effects:
+//   { type: "announce", flowItemKey }  選んだ定型文を読み上げる。「はい」で決まった時に 1 回だけ、送信より前に出す
+//                                      （記録の成否とは別。送り直しでは出さない）
 //   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
 //   { type: "cancelSend" }   送信中の通信を打ち切る
 //   { type: "resetInput" }   入力源を最初の状態に戻す（前の押下・閉眼を持ち越さない）
@@ -226,7 +228,8 @@ function onSwitchWhileRunning(state, input) {
   // 休止から戻ったら、カメラが止まったことの知らせは消す
   const cameraLost = state.cameraLost && scan.mode === "paused"
   if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan, cameraLost }, effects: [] }
-  return send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
+  const sent = send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
+  return { state: sent.state, effects: [{ type: "announce", flowItemKey: confirmed.key }, ...sent.effects] }
 }
 
 function onSendResult(state, { now, attempt, outcome }) {
