@@ -101,7 +101,13 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
       speechSynthesis.getVoices = () => [{ lang: "ja-JP", name: "Kyoko", localService: true }]
       speechSynthesis.cancel = () => {}
-      speechSynthesis.speak = (utterance) => { window.spoken.push(utterance.text) }
+      // 読み上げは偽物（Mac で本物の声を出さない）。50ms で読み終わる。声と合図の音の順番を timeline に控える
+      fake.timeline = []
+      speechSynthesis.speak = (utterance) => {
+        window.spoken.push(utterance.text)
+        fake.timeline.push(`voice:${utterance.text}`)
+        setTimeout(() => utterance.onend?.({}), 50)
+      }
       fake.set = (changes) => {
         Object.assign(fake, changes)
         for (const worker of fake.workers) if (!worker.stopped) worker.postMessage({ type: "fake", state: state() })
@@ -122,7 +128,10 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         const played = realPlay.call(this)
         if (!(this instanceof HTMLAudioElement)) return played
         const name = new URL(this.src).pathname.split("/").pop().replace(/\.wav$/, "")
-        if (!this.muted) fake.sounds.push(name)
+        if (!this.muted) {
+          fake.sounds.push(name)
+          fake.timeline.push(`sound:${name}`)
+        }
         return played.catch((error) => { fake.soundErrors.push(`${name}:${error.name}`); throw error })
       }
     JS
@@ -242,10 +251,12 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
     expect(fake_cam["running"]).to eq(1)
 
-    # 「はい」もまばたきで選ぶと、選んだ文を読む（「音を確かめて開始」で試しに読んだ文のあと）
+    # 「はい」もまばたきで選ぶと、記録できてから「みずを伝えました」と読む（「音を確かめて開始」で試しに読んだ文が最初）
     long_blink_on(highlighted("confirm:yes"))
     expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
-    expect(page.evaluate_script("window.spoken")).to eq([ t("camera.speech_trial"), "みず" ])
+    spoken = page.evaluate_script("window.spoken")
+    expect(spoken.first).to eq(t("camera.speech_trial"))
+    expect(spoken).to include(speech("saved", name: "みず"))
     # 合図の音は同じサイトの音のファイルで鳴り、読み込めない・拒まれることはない
     expect(page.evaluate_script("fakeCam.sounds")).to include("pon", "cue", "finish")
     expect(page.evaluate_script("fakeCam.soundErrors")).to eq([])
@@ -712,7 +723,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       long_blink_on(highlighted(water.key))
       long_blink_on(highlighted("confirm:yes"))
       expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
-      expect(page.evaluate_script("window.spoken").last).to eq("みず")
+      expect(page.evaluate_script("window.spoken")).to include(speech("saved", name: "みず"))
       expect(page).to have_css(highlighted(tea.key), wait: 15)
       expect_pon_without_tap
     end
@@ -743,6 +754,73 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       sleep 1.2
       expect(page).to have_no_content(t("sound_lost"))
       expect(page.evaluate_script("fakeAudio.refused")).to eq([])
+    end
+  end
+
+  def speech(key, **options)
+    t("speech.#{key}", **options)
+  end
+
+  def timeline
+    page.evaluate_script("fakeCam.timeline")
+  end
+
+  describe "カメラの時の読み上げ（偽の声。50ms で読み終わる）" do
+    def start_camera
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      tap_camera(t("camera.practice.start_scan"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+    end
+
+    it "調整: 「目を開けて…」「目を閉じてください」を読み終わってから合図の音を鳴らし、測り終わったことも読む" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      steps = timeline.grep(/\A(voice:(#{Regexp.escape(t("camera.calibration.open"))}|#{Regexp.escape(t("camera.calibration.closed"))}|#{Regexp.escape(t("camera.speech.calibration_done"))})|sound:(cue|finish))\z/)
+      expect(steps).to eq([
+        "voice:#{t("camera.calibration.open")}", "sound:cue",
+        "voice:#{t("camera.calibration.closed")}", "sound:cue",
+        "sound:finish", "voice:#{t("camera.speech.calibration_done")}"
+      ])
+    end
+
+    it "練習: 段階が変わった時に説明を 1 回読み、練習の項目・「いいえ」も光るたびに読む" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      long_blink_on(practice_lit("practice:item"))
+      long_blink_on(practice_lit("confirm:no"))
+      expect(page).to have_content(t("camera.practice.done"), wait: 10)
+      spoken = page.evaluate_script("window.spoken")
+      select_text = "#{t("camera.practice.select")}。#{t("camera.practice.select_sub")}"
+      cancel_text = "#{t("camera.practice.cancel")}。#{t("camera.practice.cancel_sub")}"
+      expect(spoken).to include(select_text, t("camera.practice.item"), cancel_text, t("no"), t("camera.practice.done"))
+      expect(spoken.index(select_text)).to be < spoken.index(t("camera.practice.item"))
+      expect(spoken.index(cancel_text)).to be < spoken.index(t("no"))
+      expect(spoken.count(select_text)).to eq(1)
+    end
+
+    it "スキャンの始めに「伝えたい項目が光ったら…」を 1 回読んでから先頭を光らせる。最初の確認だけ選び方の説明も続けて読む" do
+      start_camera
+      spoken = page.evaluate_script("window.spoken")
+      intro_at = spoken.index(speech("intro"))
+      expect(intro_at).not_to be_nil
+      expect(spoken[intro_at + 1]).to eq("おちゃ")
+
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_css(highlighted("confirm:no"), wait: 10)
+      first_question = "#{speech("confirm", name: "みず")} #{t("confirm_blink_hint")}"
+      expect(page.evaluate_script("window.spoken")).to include(first_question)
+
+      long_blink_on(highlighted("confirm:no"))
+      long_blink_on(highlighted(tea.key))
+      expect(page).to have_css(highlighted("confirm:no"), wait: 10)
+      spoken = page.evaluate_script("window.spoken")
+      expect(spoken).to include(speech("confirm", name: "おちゃ"))
+      expect(spoken.count { |text| text.include?(t("confirm_blink_hint")) }).to eq(1)
+      expect(spoken.count(speech("intro"))).to eq(1)
     end
   end
 
