@@ -43,7 +43,8 @@
           </button>
         </div>
 
-        <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle"><%= t(".intro") %></p>
+        <%# 「タップ・キーで開始」を押すように書いた説明。ボタンと同じく、カメラの準備〜練習の間は出さない（data-hide-during-camera-setup） %>
+        <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle" data-hide-during-camera-setup><%= t(".intro") %></p>
 
         <%# まばたき入力のカメラ（camera_switch_controller）。スキャン（外側の scan）の中に置くが、呼び合わずイベントだけでやりとりする。
             「タップ・キーで開始」ボタンの下に置く（キー・タップだけで使う時の開始ボタンの位置を変えない）。
