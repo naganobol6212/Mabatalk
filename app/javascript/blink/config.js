@@ -60,7 +60,11 @@ export const THRESHOLD_RULES = Object.freeze({
   minGap: 0.1,
   // C − O ≧ 0.29（ちょうど 0.29 は通す。この時しきい値の差がほぼ 0.1 になる）
   minContrast: 0.29,
-  holdRestMarginMs: 1000
+  holdRestMarginMs: 1000,
+  // 閉眼中（保持時間に届く前）に、しきい値のあいだにいてよい時間の合計 = 保持時間 × この割合（800ms なら 240ms）。
+  // 超えたら長いまばたきとして数えない（ちょうどは通す）。利用者は調整しない固定値。
+  // 0.3 は合成した列で決めた仮の値で、実機（iPad）の計測で決め直す。
+  holdShallowRatio: 0.3
 })
 
 export const CALIBRATION = Object.freeze({
