@@ -201,7 +201,8 @@ export default class extends Controller {
       for (const track of stream.getTracks()) track.addEventListener("ended", () => run === this.run && this.fail("ended"))
       this.videoTarget.srcObject = stream
       this.videoTarget.hidden = false
-      await this.videoTarget.play()
+      // 映像が流れ始めるのは待たない（コマが届けば pump が撮る）。待つと、止めて取り直した時に戻ってこないことがある
+      this.videoTarget.play().catch(() => {})
       await this.startWorker(run)
       if (run !== this.run) return
       this.pump(run)
