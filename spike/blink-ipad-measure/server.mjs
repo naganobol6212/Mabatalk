@@ -12,7 +12,7 @@ const TYPES = {
   ".wasm": "application/wasm", ".task": "application/octet-stream", ".json": "application/json", ".jpg": "image/jpeg",
   ".map": "application/json",
 };
-const ALLOWED = /^\/(index\.html|app\.js|engines\.js|face_common\.js|face_worker\.js|criteria\.js|vendor\/.+)$/;
+const ALLOWED = /^\/(index\.html|sound\.html|sound\.js|app\.js|engines\.js|face_common\.js|face_worker\.js|criteria\.js|vendor\/.+)$/;
 
 createServer((req, res) => {
   let p = decodeURIComponent(new URL(req.url, "http://x").pathname);

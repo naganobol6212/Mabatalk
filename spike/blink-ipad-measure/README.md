@@ -84,3 +84,20 @@ BASE=https://〜.trycloudflare.com node tools/mac-check.mjs camera 8   # トン�
 ## 渡される JSON
 
 `schema: "mabatalk-blink-pr05/v1"`。`device`（自動）・`manual`（手入力）・`criteria`・`runs[]`（各回の集計・1 分ごと・判定 `evaluation`）。5 分以下の回は `frames`（時間の数字と有効/無効の理由だけ）。映像・画像・フレームごとのスコアは入れません。
+
+## ホームから戻ったあとの音の比較（sound.html）
+
+本物のスキャン画面と同じ条件（audioSession = playback・最初のタップで準備・カメラ動作中・読み上げ 1 回・隠れたらカメラを止めて戻ったら取り直す）で、戻ったあと**タップなし**で 6 つの方法を順に鳴らす。MediaPipe は読み込まない。
+
+1. 今のまま（戻った時に resume を試すだけ。本物と同じ）
+2. 隠れる時に suspend しておき、戻ったら resume
+3. 最初のタップで準備した `<audio>`（短い WAV）
+4. 戻った時（カメラを取り直す前）に AudioContext を作り直す
+5. カメラを取り直したあとに作り直す
+6. audioSession の type を付け直して（auto → playback）から作り直す
+
+1〜3 は 1 回目の往復、4〜6 は 2 回目の往復（作り直しが 1〜3 に影響しないように分ける）。`?only=N` で N 番だけを試せる（ページを開き直してから）。番号と同じ回数「ピッ」と鳴り、画面にも番号を出す。鳴らすたびに state・currentTime が進んだか・AnalyserNode に信号が流れたか・audioSession の type/state、visibility などの順番を記録する。
+
+iPad で：`./serve.sh` の URL のうしろに `/sound.html` を付けて開く →「準備する」→ ホームに出て 10 秒 → 戻る（タップしない）→ 聞こえた番号を押す → もう一度ホームに出て 10 秒 → 戻る → 聞こえた番号を押す →「共有」。
+
+Mac で：`node server.mjs &` → `node tools/sound-check.mjs`（消音の Chrome・偽の読み上げ・擬似の隠れる/戻る）。
