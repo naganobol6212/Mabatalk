@@ -24,7 +24,7 @@ RSpec.describe "画面の表示", type: :request do
       end
     end
 
-    # まばたき入力（カメラ）のデータの扱いは、カメラが動く PR3b より前に説明ページへ出しておく
+    # まばたき入力（カメラ）の使い方とデータの扱い。実際のボタン名・動き・残るデータと合わせる
     describe "まばたき入力（カメラ）のデータの扱い" do
       it "プライバシーポリシーに、映像は端末の中だけ・調整値は端末内・解析から外す・端末内データの消し方が書いてある" do
         get privacy_policy_path
@@ -41,6 +41,16 @@ RSpec.describe "画面の表示", type: :request do
         )
       end
 
+      it "プライバシーポリシーに、読み上げは端末の中の声だけで行うことと、調整値を残さない選び方が書いてある" do
+        get privacy_policy_path
+
+        text = Nokogiri::HTML(response.body).text
+        expect(text).to include(
+          "端末の中にある日本語の声だけで読み上げます",
+          "「調整値をこの端末に残す」のチェックを外すと"
+        )
+      end
+
       it "使い方ガイドに、同じ内容の要点とプライバシーポリシーへのリンクがある" do
         get guide_path
 
@@ -49,9 +59,24 @@ RSpec.describe "画面の表示", type: :request do
           "映像は端末の中だけで使います",
           "調整値はこの端末に保存します",
           "この画面ではアクセス解析を使いません",
-          "調整値の消し方"
+          "調整値の消し方",
+          "読み上げは端末の中で行います"
         )
         expect(page.at_css("a[href='#{privacy_policy_path(anchor: 'blink-input')}']")).to be_present
+      end
+
+      it "使い方ガイドに、実際のボタン名で使い方の手順があり、「準備中」とは書いていない" do
+        get guide_path
+
+        text = Nokogiri::HTML(response.body).text
+        expect(text).to include(
+          "「まばたきで選ぶ」",
+          "「音を確かめて開始」",
+          "「スキャンを始める」",
+          "「タップ操作に切り替える」",
+          "「もう一度読む」"
+        )
+        expect(text).not_to include("準備中")
       end
     end
 
