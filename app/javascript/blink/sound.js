@@ -19,6 +19,8 @@
 //   読む文が外へ送られるので使わない（声を指定しないと、ブラウザがネット経由の声を選ぶことがある）
 //   iPad は、最初の読み上げをタップの中で行わないと話し始めない見込み。「音を確かめて開始」の試しの読み上げがそれを兼ねる
 //   読み終わった時（失敗も）に合図の音を起こし直す（読み上げで音が止まったままにならないように）
+//   読み始めたあとで拒まれた・失敗した時（utterance の error）は onFailed を呼ぶ（呼ぶ側が文を大きく出す）。
+//   前の読み上げを自分で止めた時に届く canceled・interrupted は、失敗と数えない
 // stopSpeech    … 読み上げを止める（画面が隠れた・ページを離れる時）
 
 const SOUNDS = {
@@ -112,7 +114,9 @@ export function setSpeechHeard(heard) {
   speechHeard = heard
 }
 
-export function speak(text) {
+const NOT_FAILURES = ["canceled", "interrupted"]
+
+export function speak(text, { onFailed } = {}) {
   if (!speechSupported() || !speechHeard || !text) return false
   // 声の一覧は遅れて届くことがあるので、読むたびに選び直す
   prepareSpeech()
@@ -123,7 +127,10 @@ export function speak(text) {
     utterance.lang = "ja-JP"
     utterance.voice = voice
     utterance.onend = wakeSound
-    utterance.onerror = wakeSound
+    utterance.onerror = (event) => {
+      wakeSound()
+      if (!NOT_FAILURES.includes(event?.error)) onFailed?.()
+    }
     window.speechSynthesis.speak(utterance)
     return true
   } catch {

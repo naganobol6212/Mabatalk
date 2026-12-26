@@ -122,13 +122,26 @@ export default class extends Controller {
   // 「もう一度読む」。最後に「はい」で決まった定型文を読み直す
   announceAgain() {
     if (!this.announced) return
-    this.announced = { ...this.announced, spoken: speak(this.announced.name) }
+    this.announced = { ...this.announced, spoken: this.speakAnnounced(this.announced.name) }
     this.render()
   }
 
   announce(flowItemKey) {
     const name = this.itemTargets.find((item) => item.dataset.key === flowItemKey)?.dataset.name ?? ""
-    this.announced = { name, spoken: speak(name) }
+    this.announced = { name, spoken: this.speakAnnounced(name) }
+  }
+
+  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける
+  speakAnnounced(name) {
+    const turn = (this.speechTurn ?? 0) + 1
+    this.speechTurn = turn
+    return speak(name, {
+      onFailed: () => {
+        if (turn !== this.speechTurn || !this.announced) return
+        this.announced = { ...this.announced, spoken: false }
+        this.render()
+      }
+    })
   }
 
   visibilityChanged() {
