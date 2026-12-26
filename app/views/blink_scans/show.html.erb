@@ -76,7 +76,7 @@
                    item: t(".camera.practice.item"), no: t(".no"), yes: t(".yes")
                  }.to_json %>"
                  data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
-                 data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
+                 data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped scan:itemSpeech@document->camera-switch#itemSpeechChanged visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
           <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
           <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
 

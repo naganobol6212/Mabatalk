@@ -25,6 +25,8 @@ import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../bl
 //   決まった時（scan_session の announce）は、入・切に関係なく 1 回読む: 記録できたら「〇〇を伝えました」、
 //   返事が遅い・失敗・届いたか分からない時は「〇〇と伝えています。介助者の方は、画面を見てください」。
 //   読めない・「聞こえない」と決めた時は、その名前を大きく出す（spokenFallback）。「もう一度読む」も同じ決まりの文を読む。
+//   決まった時の声を読んでいる間（上限つき）は、完了表示から先頭へ戻らない（announceStarted / announceEnded。先頭の名前で切らない）。
+//   「項目の読み上げ」の入・切は scan:itemSpeech { on } で知らせ、練習の「練習」「いいえ」「はい」の声にも効かせる。
 //   画面が隠れた・停止・休止・カメラが止まった・ページを離れる時は、声をすぐ止める（読み終わりの知らせは、回で見分けて捨てる）。
 // 入力源へは、いつも今の画面の世代（scanView の generation）を渡す（キーの入力源は使わない。渡さないと世代の変わり目を知れない）。
 // 50ms の tick（syncClock）は 1 本だけ。カメラ中は、その tick がまばたき判定の見張りにもなる（見張りは tick の時だけ働く）。
@@ -139,6 +141,8 @@ export default class extends Controller {
   // 「項目の読み上げ」の入・切（介助者）。切にした時に名前・問いかけを読んでいたら、止めて次へ進める
   toggleItemSpeech() {
     this.itemSpeech = !this.itemSpeech
+    // 練習（camera_switch_controller）の「練習」「いいえ」「はい」の声にも効かせる
+    this.dispatch("itemSpeech", { detail: { on: this.itemSpeech } })
     const hold = this.view.voiceHold
     if (!this.itemSpeech && hold && ["item", "confirm"].includes(hold.reason)) {
       this.silence()
@@ -165,16 +169,24 @@ export default class extends Controller {
     return fill(this.speechText(outcome === "saved" ? "saved" : "unsure"), name)
   }
 
-  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける
+  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける。
+  // 読んでいる間（上限つき）は、完了表示から先頭へ戻らないよう状態へ伝える（先頭の名前の声で切らない）
   speakAnnounced(text) {
     const turn = ++this.speechTurn
-    return speak(text, {
+    const spoken = speak(text, {
+      onEnd: () => {
+        if (turn === this.speechTurn) this.apply({ type: "announceEnded" })
+      },
       onFailed: () => {
         if (turn !== this.speechTurn || !this.announced) return
         this.announced = { ...this.announced, spoken: false }
         this.render()
       }
     })
+    if (spoken && this.session) {
+      this.session = stepScanSession(this.session, { type: "announceStarted", now: performance.now(), maxMs: speechLimitMs(text) }).state
+    }
+    return spoken
   }
 
   // 声の待ちが新しくできたら読む。読み終わり（読めない時はすぐ）を返して、次へ進めてもらう
@@ -216,6 +228,8 @@ export default class extends Controller {
   silence() {
     this.speechTurn += 1
     stopSpeech()
+    // 止めた読み上げの読み終わりは届かないので、待ちも外す
+    if (this.session) this.session = stepScanSession(this.session, { type: "announceEnded" }).state
   }
 
   visibilityChanged() {

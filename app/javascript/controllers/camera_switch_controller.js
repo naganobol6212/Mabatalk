@@ -421,9 +421,11 @@ export default class extends Controller {
     const closedFrames = await collect("closed")
     if (!closedFrames) return
     playSound("finish")
-    speak(this.speechText("calibrationDone"))
     this.measured = { openFrames, closedFrames }
     const result = calibrate({ openFrames, closedFrames, eye: "both" })
+    // 目を閉じている本人に「目を開けてください」を声で届ける。練習の説明で切らないよう、読み終わってから進む
+    await speakAndWait(this.speechText("calibrationDone"))
+    if (!alive()) return
     if (result.ok) return this.calibrated(result.calibration)
 
     this.calibrationError = result.reason === "insufficientFrames" ? "insufficientFrames" : "contrast"
@@ -491,9 +493,11 @@ export default class extends Controller {
     else practice.voiceEnded(hold.id)
   }
 
+  // やり方の説明（intro・confirm）は「項目の読み上げ」が切でも読む。光った「練習」「いいえ」「はい」の名前は、切なら読まない
   practiceHoldText({ reason, key }, note) {
     if (reason === "intro") return [note === "yes" ? this.speechText("yesNote") : "", this.speechText("select")].filter(Boolean).join(" ")
     if (reason === "confirm") return this.speechText("cancel")
+    if (this.itemSpeech === false) return ""
     if (key === "confirm:no") return this.speechText("no")
     if (key === "confirm:yes") return this.speechText("yes")
     return this.speechText("item")
@@ -512,6 +516,16 @@ export default class extends Controller {
     } catch {
       return ""
     }
+  }
+
+  // スキャンの「項目の読み上げ」の入・切（scan:itemSpeech）。切にした時に練習の名前を読んでいたら、止めて次へ進める
+  itemSpeechChanged({ detail }) {
+    this.itemSpeech = detail?.on !== false
+    const hold = this.practice?.hold()
+    if (this.itemSpeech || !hold || hold.reason !== "item") return
+    this.practiceTurn = (this.practiceTurn ?? 0) + 1
+    stopSpeech()
+    this.practice.voiceEnded(hold.id)
   }
 
   stopPractice() {

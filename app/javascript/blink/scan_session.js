@@ -10,6 +10,9 @@
 //   { type: "start", intro? } / { type: "stop" }  介助者の「開始」「停止」。intro: 始めの説明を読んでから光らせる（settings.voice の時だけ効く）
 //   { type: "voiceStarted", id, maxMs } / { type: "voiceEnded", id }  声の待ち（scanView の voiceHold）を読み始めた・読み終わった
 //                                               （scan_sequencer へそのまま渡す。スキャン中だけ）
+//   { type: "announceStarted", now, maxMs } / { type: "announceEnded" }  決まった時の読み上げ（announce）を読み始めた・読み終わった。
+//                                               読んでいる間（読み始めから maxMs まで）は、完了表示から先頭へ戻らない
+//                                               （先頭の名前の声で「伝えました」を切らない）。どの phase でも受け取る
 //   { type: "suspend" } / { type: "resume" }    画面が隠れた / 戻った
 //   { type: "switch", now, phase, events, stalled? }  入力源の結果（キー・タップだけの時は key_switch、
 //                                               カメラ中は blink_source）。events の select を決定として使い、phase で時計を進める。
@@ -31,7 +34,8 @@
 //                                               unsure … 「はい」から FIXED.announceWaitMs たっても返事が無い・届いたか分からない・
 //                                                        介助者を呼ぶ（「〇〇と伝えています。介助者の方は、画面を見てください」。
 //                                                        光っただけの名前と、本人が伝えた文を、そばの人が取り違えないように必ず読む）
-//                                      停止・画面が隠れた時は出さない
+//                                      停止した時は出さない。送信中に画面が隠れた時は、隠れている間は出さず、
+//                                      戻って「確認できません」を出す時に、まだ読んでいなければ unsure を 1 回出す
 //   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
 //   { type: "cancelSend" }   送信中の通信を打ち切る
 //   { type: "resetInput" }   入力源を最初の状態に戻す（前の押下・閉眼を持ち越さない）
@@ -118,6 +122,7 @@ export function createScanSession({ items, settings, newSubmissionId }) {
       camera: "off",
       cameraLost: false,
       announcement: null,
+      announceUntil: null,
       ...NO_EYE
     }
   }
@@ -161,6 +166,8 @@ function waitReason(state) {
 
 export function stepScanSession(state, input) {
   if (input.type === "camera") return onCamera(state, input)
+  if (input.type === "announceStarted") return { state: { ...state, announceUntil: input.now + input.maxMs }, effects: [] }
+  if (input.type === "announceEnded") return { state: { ...state, announceUntil: null }, effects: [] }
   if (input.type === "cameraLost") return onCameraLost(state)
   const handler = handlers[input.type]?.[state.phase]
   return handler ? handler(state, input) : { state, effects: [] }
@@ -195,7 +202,8 @@ function restart(state, intro = false) {
   const started = startScan(state.items, state.settings, { intro }).state
   const scan = state.cameraLost ? pauseScan(started) : started
   return {
-    state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null, announcement: null },
+    state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null, announcement: null,
+      announceUntil: null },
     effects: [RESET_INPUT]
   }
 }
@@ -204,7 +212,7 @@ function toIdle(state) {
   return {
     state: {
       ...state, phase: "idle", scan: null, pending: null, done: null, doneUntil: null, failures: 0, attempt: state.attempt + 1,
-      cameraLost: false, announcement: null
+      cameraLost: false, announcement: null, announceUntil: null
     },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
@@ -213,7 +221,8 @@ function toIdle(state) {
 // 届いたか分からない送信を残したまま止める。failures: これまでに「届いたか分からない」で終わった回数
 function toIdleKeepingPending(state, failures) {
   return {
-    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1, cameraLost: false, announcement: null },
+    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1, cameraLost: false, announcement: null,
+      announceUntil: null },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
 }
@@ -300,19 +309,27 @@ const handlers = {
   suspend: {
     running: (state) => ({ state: { ...state, phase: "suspended", scan: null }, effects: [RESET_INPUT] }),
     done: (state) => ({ state: { ...state, phase: "suspended", done: null, doneUntil: null }, effects: [RESET_INPUT] }),
-    // 返事を待たずに打ち切る。届いたかは分からないので、戻った時に「確認できません」で介助者に任せる
+    // 返事を待たずに打ち切る。届いたかは分からないので、戻った時に「確認できません」で介助者に任せる。
+    // 決まった文をまだ読んでいなければ覚えておき、戻った時に読む（隠れている間に読んでも、だれにも届かない）
     sending: (state) => ({
-      state: { ...state, phase: "unknown", failures: state.failures + 1, attempt: state.attempt + 1, announcement: null },
+      state: { ...state, phase: "unknown", failures: state.failures + 1, attempt: state.attempt + 1 },
       effects: [CANCEL_SEND]
     })
   },
 
-  resume: { suspended: (state) => restart(state) },
+  resume: {
+    suspended: (state) => restart(state),
+    // 送信中に隠れて「確認できません」になった時、まだ読んでいない決まった文を、戻った時に 1 回読む
+    unknown: (state) => announce(state, "unsure")
+  },
 
   switch: {
     running: onSwitchWhileRunning,
     sending: onSwitchWhileSending,
-    done: (state, { now }) => (now >= state.doneUntil ? restart(state) : { state, effects: [] })
+    // 決まった時の読み上げが続いている間（上限つき）は、先頭へ戻らない
+    done: (state, { now }) => (now >= state.doneUntil && !(state.announceUntil !== null && now < state.announceUntil)
+      ? restart(state)
+      : { state, effects: [] })
   },
 
   sendResult: { sending: onSendResult },
