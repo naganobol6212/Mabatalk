@@ -165,6 +165,14 @@
           </div>
         </section>
 
+        <%# 準備した合図の音が鳴らせない時（iPad でホームに出て戻った時など）。音は本人の「届いた」の合図なので、黙って進めない。
+            iPad はタップの外では音を戻せないことがあるので、介助者に押してもらう（ボタンなので、押してもスキャンの選択にはならない） %>
+        <div class="w-full rounded-2xl border-4 border-amber-500 bg-amber-50 p-4 flex flex-col items-center gap-3 text-center"
+             role="alert" data-scan-target="soundLostNote" hidden>
+          <p class="text-2xl font-bold text-stone-900"><%= t(".sound_lost") %></p>
+          <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="scan#restoreSound"><%= t(".sound_restore") %></button>
+        </div>
+
         <%# 待ちの理由（カメラ中に、スキャンの時計が止まっている時だけ 1 つ出る。scan_session の wait） %>
         <% %w[camera noface eyes stalled].each do |reason| %>
           <p class="w-full rounded-2xl border-2 border-sky-300 bg-sky-50 p-4 text-2xl font-bold text-stone-900 text-center"

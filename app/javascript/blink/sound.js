@@ -3,7 +3,12 @@
 //
 // prepareSound … 必ずタップの処理の中で呼ぶ（iPad の Safari は、タップの中で準備しないと音が出ない）。
 //   iPad では、何もしないと合図の音が聞こえなかった（消音スイッチ・音の種類の扱い）。audioSession を playback にして直す。
-// wakeSound    … 画面に戻った時・タップの時に、止まった音を起こし直す（準備していなければ何もしない）
+// wakeSound    … 画面に戻った時・読み上げのあとなど、タップの外で止まった音を起こし直す（準備していなければ何もしない）。
+//   iPad の Safari は、ホームに出ると音が interrupted になり、タップの外の resume() では戻らないことがある
+//   （WebKit の既知の不具合 273511・281955・263627・276016）。戻らない時は watchSound に「鳴らせない」を知らせる
+// restoreSound … タップ・キーの処理の中で、止まった音を確かに戻す。準備していなければ何もしない。
+//   止まっている（running でない）音は、resume() に頼らず作り直す（interrupted のまま固まった音は resume() でも戻らない）
+// watchSound   … 「準備した音が鳴らせない」かどうかを知らせてもらう（画面に「音を戻す」を出すため）。戻り値で止める
 // playSound    … 鳴らす。準備していない・使えない時は何もしない（音が出なくても画面の合図で進められる）
 //   pon    … 保持時間に届いた（長いまばたきを受け付けた）。本人向けの「届いた」の合図はこれ 1 つ
 //   cue    … 調整の区切り（「目を開けて」「目を閉じて」の始め）
@@ -32,6 +37,11 @@ const SOUNDS = {
 const VOLUME = 0.35
 
 let context = null
+let blocked = false
+let checkTimer = null
+const watchers = new Set()
+// 戻そうとしてから、まだ鳴らせないと決めるまでの待ち（resume() は非同期で、すぐには running にならない）
+const CHECK_MS = 800
 
 function usePlaybackSession() {
   try {
@@ -41,10 +51,40 @@ function usePlaybackSession() {
   }
 }
 
+function setBlocked(value) {
+  if (blocked === value) return
+  blocked = value
+  for (const watcher of watchers) watcher(blocked)
+}
+
+function checkSound() {
+  setBlocked(Boolean(context) && context.state !== "running")
+}
+
+function checkSoon() {
+  clearTimeout(checkTimer)
+  checkTimer = setTimeout(checkSound, CHECK_MS)
+}
+
+function createContext() {
+  const created = new AudioContext()
+  created.addEventListener?.("statechange", () => {
+    if (created !== context) return
+    if (created.state === "running") setBlocked(false)
+    else checkSoon()
+  })
+  return created
+}
+
+// 必ずタップ・キーの処理の中で呼ぶ。止まっている音は作り直す
 export function prepareSound() {
   usePlaybackSession()
   try {
-    context ??= new AudioContext()
+    if (context && context.state !== "running") {
+      context.close?.().catch(() => {})
+      context = null
+    }
+    context ??= createContext()
     // 無音を一瞬鳴らして、出力を起こしておく
     const silent = context.createBufferSource()
     silent.buffer = context.createBuffer(1, 1, 22050)
@@ -56,15 +96,33 @@ export function prepareSound() {
   wakeSound()
 }
 
+export function restoreSound() {
+  if (context) prepareSound()
+}
+
 export function wakeSound() {
   if (!context) return
   usePlaybackSession()
-  if (context.state !== "running") context.resume().catch(() => {})
+  if (context.state === "running") return setBlocked(false)
+  // interrupted のままの音は、いったん suspend してから resume すると戻ることがある（WebKit 276016 の回避策）
+  const resumed = context.state === "interrupted"
+    ? context.suspend().catch(() => {}).then(() => context?.resume())
+    : context.resume()
+  resumed?.catch?.(() => {})
+  checkSoon()
 }
 
+export function watchSound(watcher) {
+  watchers.add(watcher)
+  watcher(blocked)
+  return () => watchers.delete(watcher)
+}
+
+// 鳴らす時に running でなければ、その場で「鳴らせない」を知らせる（本人の「届いた」の合図を黙って落とさない）
 export function playSound(kind) {
   const tones = SOUNDS[kind]
   if (!context || !tones) return
+  if (context.state !== "running") setBlocked(true)
   wakeSound()
   try {
     for (const { frequency, at, ms } of tones) tone(frequency, context.currentTime + at, ms / 1000)
