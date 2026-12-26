@@ -154,15 +154,120 @@ test("しきい値のあいだのスコアでは閉眼を始めない", () => {
   assert.equal(d.count("holdReached"), 0)
 })
 
-test("閉眼中にしきい値のあいだへ戻っても、開きしきい値以下になるまでは閉じたままとして数える", () => {
+// ---- 保持の深さ（閉眼中に、しきい値のあいだにいた時間の合計） ----
+// 保持時間に届く前に、しきい値のあいだにいた時間が 保持時間 × holdShallowRatio（800ms なら 240ms）を超えたら、
+// 長いまばたきとして数えず、準備中へ戻す（よそ見でスコアが上がっただけのものを決定にしない）。
+
+test("閉じ始めのあと、しきい値のあいだが合計 240ms（保持 800ms の 30%）を超えたら、長いまばたきにしない。準備中へ戻り、理由は shallow", () => {
   const d = opened()
-  d.run(350, 600, CLOSED)
-  d.run(650, 1150, BETWEEN)
-  assert.equal(d.phase, "ready")
-  d.run(1200, 1400, BETWEEN)
+  d.feed(350, CLOSED)
+  d.run(400, 550, BETWEEN) // 4 フレーム = 200ms
+  assert.equal(d.phase, "closing", "200ms までは閉眼中のまま")
+  d.feed(600, BETWEEN) // 250ms
+  assert.equal(d.phase, "arming")
+  assert.deepEqual(d.last("cancel"), { type: "cancel", reason: "shallow", key: "A" })
+  d.run(650, 3000, BETWEEN)
+  d.run(3050, 4000, OPEN)
+  assert.equal(d.count("holdReached"), 0)
   assert.equal(d.count("select"), 0)
-  d.feed(1450, SETTINGS.openThreshold)
+})
+
+test("浅い時間が合計 200ms なら、長いまばたきとして数える（合図 1 回・開けて決定）", () => {
+  const d = opened()
+  d.run(350, 500, CLOSED)
+  d.run(550, 700, BETWEEN) // 200ms
+  d.run(750, 1150, CLOSED)
+  assert.equal(d.phase, "ready")
+  assert.equal(d.count("holdReached"), 1)
+  d.feed(1200, OPEN)
   assert.equal(d.count("select"), 1)
+})
+
+test("浅い時間は、続いていなくても合計で数える（100ms ずつ 3 回目で取り消し）", () => {
+  const d = opened()
+  d.feed(350, CLOSED)
+  d.run(400, 450, BETWEEN) // 100ms
+  d.feed(500, CLOSED)
+  d.run(550, 600, BETWEEN) // 200ms
+  d.feed(650, CLOSED)
+  assert.equal(d.phase, "closing")
+  d.feed(700, BETWEEN) // 250ms
+  assert.equal(d.phase, "arming")
+  assert.equal(d.last("cancel").reason, "shallow")
+})
+
+test("浅い時間の上限ちょうど（240ms）は通し、241ms で取り消す", () => {
+  const exact = opened()
+  exact.feed(350, CLOSED)
+  for (const t of [410, 470, 530, 590]) exact.feed(t, BETWEEN) // 60ms × 4 = 240ms
+  assert.equal(exact.phase, "closing")
+  const over = opened()
+  over.feed(350, CLOSED)
+  for (const t of [410, 470, 530, 591]) over.feed(t, BETWEEN) // 241ms
+  assert.equal(over.phase, "arming")
+  assert.equal(over.last("cancel").reason, "shallow")
+})
+
+test("浅い保持で取り消したあとは、しきい値のあいだのままでは開眼に戻らない。開眼が 300ms 続いてから戻る", () => {
+  const d = opened()
+  d.feed(350, CLOSED)
+  d.run(400, 2000, BETWEEN)
+  assert.equal(d.phase, "arming")
+  d.run(2050, 2300, OPEN)
+  assert.equal(d.phase, "arming", "開眼 250ms では、まだ準備中")
+  d.feed(2350, OPEN)
+  assert.equal(d.phase, "open")
+})
+
+test("浅い保持で取り消したあと、深く閉じ直しても、開眼を確かめるまでは閉じ始めにならない", () => {
+  const d = opened()
+  d.feed(350, CLOSED)
+  d.run(400, 600, BETWEEN)
+  assert.equal(d.phase, "arming")
+  d.run(650, 2000, CLOSED)
+  assert.equal(d.phase, "arming")
+  d.run(2050, 2400, OPEN)
+  assert.equal(d.count("holdReached"), 0)
+  assert.equal(d.count("select"), 0)
+})
+
+test("決定待ち（保持時間に届いたあと）では、しきい値のあいだへ戻っても取り消さない。開きしきい値以下になって決定", () => {
+  const d = opened()
+  d.run(350, 1150, CLOSED)
+  assert.equal(d.phase, "ready")
+  d.run(1200, 1700, BETWEEN)
+  assert.equal(d.phase, "ready")
+  assert.equal(d.count("select"), 0)
+  d.feed(1750, SETTINGS.openThreshold)
+  assert.equal(d.count("select"), 1)
+})
+
+test("保持時間を 2000ms にすると、浅くてよい時間も同じ割合で 600ms になる", () => {
+  const d = opened({ ...SETTINGS, holdMs: 2000 })
+  d.feed(350, CLOSED)
+  d.run(400, 950, BETWEEN) // 600ms
+  assert.equal(d.phase, "closing")
+  d.feed(1000, BETWEEN) // 650ms
+  assert.equal(d.phase, "arming")
+})
+
+test("ふつうのまばたき（閉じ 150ms → あいだ 1 フレーム → 開眼）は、今までどおり shortBlink で開眼に戻る", () => {
+  const d = opened()
+  d.run(350, 500, CLOSED)
+  d.feed(550, BETWEEN)
+  d.feed(600, OPEN)
+  assert.equal(d.phase, "open")
+  assert.equal(d.last("cancel").reason, "shortBlink")
+})
+
+test("よそ見の形（閉じ 1 フレーム → しきい値のあいだ 2 秒 → 正面）では、保持の合図も決定も出ない", () => {
+  const d = opened()
+  d.feed(350, CLOSED)
+  d.run(400, 2400, BETWEEN)
+  d.run(2450, 3000, OPEN)
+  assert.equal(d.count("holdReached"), 0)
+  assert.equal(d.count("select"), 0)
+  assert.equal(d.phase, "open")
 })
 
 test("閉じしきい値ちょうどのスコアは閉眼として扱う", () => {

@@ -17,6 +17,7 @@ import {
 const SETTINGS = { ...DEFAULTS, closeThreshold: 0.6, openThreshold: 0.25 }
 const ITEMS = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "pause", kind: "pause" }]
 const OPEN = 0.05
+const BETWEEN = 0.4
 const CLOSED = 0.9
 const FACE = { x: 0.5, y: 0.5, size: 0.3 }
 const FRAME_MS = 50
@@ -343,6 +344,35 @@ test("つないだ時: 同じ画面で「b」の残り 500ms から 6 秒閉じ�
   d.frame(openAt + 800, OPEN)
   assert.equal(d.highlighted, "c")
   assert.equal(d.count("select"), 0)
+})
+
+test("つないだ時: 「b」が光っている時のよそ見（閉じしきい値を 1 フレームだけ超え、しきい値のあいだが 2 秒続いて正面へ）では、確認に入らない。「b」のまま止まり、開眼 300ms のあと残り時間から続く", () => {
+  const d = driver()
+  d.run(0, 300, OPEN)
+  const bAt = d.openUntil(350, () => d.highlighted === "b")
+  // 「b」は 2000ms。450ms 開けて、残り 1550ms のところでよそ見を始める
+  d.run(bAt + FRAME_MS, bAt + 450, OPEN)
+  d.frame(bAt + 500, CLOSED)
+  assert.equal(d.phase, "closing")
+  // しきい値のあいだが 250ms（> 240ms）になった bAt+750 で取り消し、準備中へ
+  d.run(bAt + 550, bAt + 700, BETWEEN)
+  assert.equal(d.phase, "closing")
+  d.frame(bAt + 750, BETWEEN)
+  assert.equal(d.phase, "arming")
+  assert.deepEqual(d.last("cancel"), { type: "cancel", reason: "shallow", key: "b" })
+  d.run(bAt + 800, bAt + 2500, BETWEEN)
+  assert.equal(d.highlighted, "b", "よそ見のあいだは時計が止まる")
+  // 正面に戻る。開眼 300ms（bAt+2850）で開眼に戻り、そこから残りの 1550ms を数える
+  d.run(bAt + 2550, bAt + 2800, OPEN)
+  assert.equal(d.phase, "arming")
+  d.frame(bAt + 2850, OPEN)
+  assert.equal(d.phase, "open")
+  d.run(bAt + 2900, bAt + 4350, OPEN)
+  assert.equal(d.highlighted, "b", "残り時間は保ったまま（数え直さない・減らさない）")
+  d.frame(bAt + 4400, OPEN)
+  assert.equal(d.highlighted, "c")
+  assert.equal(d.mode, "scanning")
+  assert.deepEqual(counts(d, ["holdReached", "select", "confirmStarted"]), { holdReached: 0, select: 0, confirmStarted: 0 })
 })
 
 test("つないだ時: 自動休止に切り替わる前から閉じていた目は、閉じたままでも休止を解かない。開けて 300ms たってからの長いまばたきで戻る", () => {

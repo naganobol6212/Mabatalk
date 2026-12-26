@@ -6,7 +6,12 @@
 //   ready 決定待ち / refractory 安定待ち / rest 休憩
 // 決まり: open は「今の画面で開眼を確かめ済み」の時だけ。スキャンの時計は open の時だけ進む（scan_sequencer）。
 // open に戻る道は 3 つだけ: 閉眼中に保持時間の前に開いた / 安定待ちが明けて開眼を見た / 準備中に開眼が armingMs 続いた。
-// 世代の変わり目・顔が戻った・休憩から目が開いた・顔の急変・見張り（watchdog）は、どれも準備中を通る。
+// 世代の変わり目・顔が戻った・休憩から目が開いた・顔の急変・見張り（watchdog）・浅い保持は、どれも準備中を通る。
+//
+// 保持の深さ: 閉眼中（保持時間に届く前）に、しきい値のあいだにいた時間を合計し、
+// 保持時間 × THRESHOLD_RULES.holdShallowRatio を超えたら（ちょうどは通す）、長いまばたきとして数えず準備中へ戻す。
+// よそ見などでスコアが開きしきい値より上に上がったまま、閉じしきい値を 1 フレームだけ超えた時に、
+// 決定になってしまうのを防ぐ。決定待ち（保持時間に届いたあと）は深さを見ない。
 //
 // 入力:
 //   { type: "frame", now, currentGeneration, frame }  推論結果が1つ届いた
@@ -22,7 +27,7 @@
 //   { type: "select", key }        決定
 //   { type: "rest", key }          閉じたままが長いので休憩とみなした（決定しない）
 //   { type: "cancel", reason, key } 候補を捨てた
-//       reason: shortBlink / faceLost / faceChanged / frameGap / watchdog / generationChanged
+//       reason: shortBlink / shallow（保持が浅い）/ faceLost / faceChanged / frameGap / watchdog / generationChanged
 //   { type: "discard", reason }    届いた入力を使わなかった（状態は変わらない）
 //       reason: generation / stale / outOfOrder /
 //               invalidTime（now や capturedAt が有限の数値でない・capturedAt が now より先）/
@@ -44,7 +49,7 @@
 // 限界: 顔が1つ映っていることは、それが本人であることを意味しない。
 // 顔の位置・大きさの急変で取り消すのは、その取り違えを減らすための手当てにすぎない。
 
-import { FIXED } from "./config.js"
+import { FIXED, THRESHOLD_RULES } from "./config.js"
 
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value)
 
@@ -54,6 +59,7 @@ export function createBlinkSwitch() {
     candidateKey: null,
     generation: null,
     since: null,
+    shallowMs: 0,
     unusableSince: null,
     lastSeq: null,
     lastCapturedAt: null,
@@ -144,6 +150,7 @@ function discardReason(state, { now, currentGeneration, frame }) {
 function acceptFrame(state, { now, frame }, settings, events) {
   const t = frame.capturedAt
   const eye = classify(frame, settings)
+  const frameMs = state.lastCapturedAt === null ? 0 : t - state.lastCapturedAt
   let next = state
 
   if (state.lastCapturedAt !== null && t - state.lastCapturedAt > FIXED.maxFrameGapMs) {
@@ -161,7 +168,7 @@ function acceptFrame(state, { now, frame }, settings, events) {
   // 猶予を過ぎてから戻った顔が、開眼の確認（準備中）を通らずにそのまま続いてしまう。
   if (graceExpired(next, t, settings)) next = toNoFace(next, events)
   next = { ...next, lastFace: frame.face, unusableSince: null }
-  return onEye[next.phase](next, eye, t, frame, settings, events)
+  return onEye[next.phase](next, eye, t, frame, settings, events, frameMs)
 }
 
 // "open" / "between"（しきい値のあいだ）/ "closed" / "unusable"（顔が無い・スコアや顔の枠が欠けている）
@@ -197,6 +204,7 @@ function graceExpired(state, t, settings) {
 
 // 状態ごとの「目の様子を見たらどうするか」。しきい値のあいだ（between）は、
 // 開いた証拠にも閉じた証拠にもしない（= 開眼では閉じ始めず、閉眼中は閉じたままとして数える）。
+// ただし閉眼中は、しきい値のあいだにいた時間を合計し、浅すぎたら取り消す（先頭の「保持の深さ」）。
 const onEye = {
   noface(state, eye, t) {
     return { ...state, phase: "arming", since: eye === "open" ? t : null }
@@ -211,12 +219,18 @@ const onEye = {
 
   open(state, eye, t, frame) {
     if (eye !== "closed") return state
-    return { ...state, phase: "closing", candidateKey: frame.highlightedKey ?? null, since: t }
+    return { ...state, phase: "closing", candidateKey: frame.highlightedKey ?? null, since: t, shallowMs: 0 }
   },
 
   // 「保持時間の前に開いた」時だけ捨てる。保持時間に届いたフレームが開眼だった時は、
   // 決定待ちに入ったうえで、同じフレームを決定待ちとして見る（holdReached と select を1回ずつ）。
-  closing(state, eye, t, frame, settings, events) {
+  // しきい値のあいだのフレームは、前のフレームからの時間を浅い時間に足す（閉じしきい値以上は足しも減らしもしない）。
+  closing(state, eye, t, frame, settings, events, frameMs) {
+    if (eye === "between") {
+      const shallowMs = state.shallowMs + frameMs
+      if (shallowMs > settings.holdMs * THRESHOLD_RULES.holdShallowRatio) return toArming(state, "shallow", events)
+      state = { ...state, shallowMs }
+    }
     if (t - state.since >= settings.holdMs) {
       events.push({ type: "holdReached", key: state.candidateKey })
       return onEye.ready({ ...state, phase: "ready" }, eye, t, frame, settings, events)

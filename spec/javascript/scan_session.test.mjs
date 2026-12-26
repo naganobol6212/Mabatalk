@@ -608,6 +608,7 @@ test("キー・タップだけの時: 待ちの表示（wait）は出ない。ey
 
 const CALIBRATION = { eye: "both", open: 0.05, closed: 0.9, closeThreshold: 0.6, openThreshold: 0.25 }
 const OPEN = 0.05
+const BETWEEN = 0.4
 const CLOSED = 0.9
 const FACE = { x: 0.5, y: 0.5, size: 0.3 }
 const FRAME_MS = 50
@@ -830,6 +831,28 @@ test("待ち: 準備中（目が開くのを待っている）が 1 秒続いた
   d.frame(1350, OPEN)
   assert.equal(d.eyePhase, "open")
   assert.equal(d.wait, null)
+})
+
+test("待ち: よそ見で浅い保持が取り消されたら（準備中）、取り消しから 1 秒で「eyes」。確認には入らず、開眼を確かめたら消える", () => {
+  const d = cameraOpened()
+  // 「a」で閉じしきい値を 1 フレームだけ超え、しきい値のあいだが続く（よそ見の形）
+  d.frame(350, CLOSED)
+  d.run(400, 550, BETWEEN)
+  assert.equal(d.eyePhase, "closing")
+  d.frame(600, BETWEEN)
+  assert.equal(d.eyePhase, "arming", "しきい値のあいだが 250ms で取り消し")
+  d.run(650, 1550, BETWEEN)
+  assert.equal(d.wait, null, "取り消しから 950ms")
+  d.frame(1600, BETWEEN)
+  assert.equal(d.wait, "eyes", "取り消しから 1000ms")
+  d.run(1650, 2500, BETWEEN)
+  d.run(2550, 2800, OPEN)
+  assert.equal(d.wait, "eyes", "開眼 250ms では、まだ準備中")
+  d.frame(2850, OPEN)
+  assert.equal(d.eyePhase, "open")
+  assert.equal(d.wait, null)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
 })
 
 test("待ち: 閉眼中・決定待ち・安定待ちでは、何秒続いても出さない（本人が自分で閉じている時と、決定の直後）", () => {
