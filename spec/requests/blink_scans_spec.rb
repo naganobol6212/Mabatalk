@@ -27,7 +27,8 @@ RSpec.describe "まばたきスキャン画面", type: :request do
         get message_category_blink_scan_path(shared_category)
 
         expect(response).to have_http_status(:ok)
-        expect(scan_items).to eq([ [ shared_item.key, "おちゃ" ], [ "scan:pause", nil ] ])
+        # 「休止」にも読み上げる名前を付ける
+        expect(scan_items).to eq([ [ shared_item.key, "おちゃ" ], [ "scan:pause", I18n.t("blink_scans.show.pause_item") ] ])
         expect(page.at_css("[data-key='scan:pause']")["data-kind"]).to eq("pause")
         expect(start_button).to be_present
       end

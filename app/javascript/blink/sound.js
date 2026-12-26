@@ -1,9 +1,10 @@
 // 合図の音（audio 要素で、短い音のファイルを鳴らす）と、選んだ文の読み上げ（speechSynthesis）。画面のどこからでも同じ準備を使えるよう、1 つだけ持つ。
 // ここだけはブラウザの機能を使う（node のテストはしない）。外部のサービスは使わない。音のファイルは同じサイト（public/blink/sounds）から配る。
 //
-// なぜ audio 要素か: iPad の Safari（iPadOS 26.6.1）で、ホームから戻ったあと Web Audio（AudioContext）は
-//   resume しても・作り直しても（タップの外では）鳴らなかった（state は running のまま無音になることもある。WebKit 291892・217606）。
-//   比べたページで、タップなしで鳴ったのは「最初のタップで準備した audio 要素」だけだった。そのやり方をそのまま使う。
+// なぜ audio 要素か: iPad の Safari（iPadOS 26.6.1）で、ホームから戻ったあとタップなしで鳴るかを比べた。
+//   確かめたのは 3 つ: 1（AudioContext をそのまま使い、戻った時に resume）と 2（隠れる前に suspend し、戻ったら resume）は鳴らず、
+//   3（最初のタップで準備した audio 要素）は鳴った。AudioContext を作り直す方法（4〜6）は試していない。
+//   state が running のまま無音になる既知の不具合もある（WebKit 291892・217606）。鳴った 3 のやり方をそのまま使う。
 //
 // prepareSound … 必ずタップの処理の中で呼ぶ（iPad の Safari は、タップの中で一度鳴らした audio 要素しか、あとでタップの外で鳴らせない）。
 //   audioSession を playback にし（消音スイッチで消えないように）、4 つの音の要素を作って、消したまま一度流して止める。
@@ -19,6 +20,8 @@
 //   音のファイルは bin/rails blink:sounds で作る（高さ・長さ・大きさは前の Web Audio の音と同じ）
 //
 // ロック画面などに「再生中」が残らないよう、どの音も 1 秒未満で、鳴り終われば止まる。
+
+import { FIXED, speechLimitMs } from "./config.js"
 
 const SOUND_NAMES = ["pon", "cue", "finish", "alert"]
 const SOUND_PATH = "/blink/sounds"
@@ -127,6 +130,17 @@ export function playSound(kind) {
   }
 }
 
+// ---- 読み上げ（speechSynthesis） ----
+// prepareSpeech … 声の一覧を読み、遅れて届いた時も選び直す（voiceschanged）。何度呼んでもよい
+// speak(text, { onEnd, onFailed }) … ja-JP で読む。読めない時は false を返す（呼ぶ側は待たずに進め、必要なら文を大きく出す）。
+//   読めない時: speechSynthesis が無い / 端末の中の日本語の声が無い（声の一覧がまだ届いていない時も）/
+//             「聞こえない」と決めた（setSpeechHeard(false)）
+//   使うのは端末の中の声（localService）だけで、必ずその声を指定する。ネット経由の声（Chrome の「Google 日本語」など）は、
+//   読む文が外へ送られるので使わない（声を指定しないと、ブラウザがネット経由の声を選ぶことがある）
+//   iPad は、最初の読み上げをタップの中で行わないと話し始めない見込み。「音を確かめて開始」の試しの読み上げがそれを兼ねる
+// speakAndWait(text) … 読み終わるまで待つ Promise（読めない時はすぐ、届かない時は上限で終わる）
+// stopSpeech … 読み上げを止める（画面が隠れた・停止・休止・ページを離れる時）。止める前に頼んだ、まだ始めていない読み上げも捨てる
+
 let voice = null
 let speechHeard = true
 let listening = false
@@ -155,28 +169,69 @@ export function setSpeechHeard(heard) {
 }
 
 const NOT_FAILURES = ["canceled", "interrupted"]
+let speakTimer = null
 
-export function speak(text, { onFailed } = {}) {
+// onEnd: 読み終わった・読めなかった・止めた時に 1 回だけ呼ぶ（声の待ちを外すため）。
+// onFailed: 読み始めたあとに拒まれた・失敗した時（前の読み上げを止めた canceled・interrupted は失敗と数えない）。
+// 前の声がまだ鳴っている時だけ止めてから読む。iPad の Safari は cancel() のすぐあとの speak() を無視することがあるので、
+// 止めた時は FIXED.speechAfterCancelMs 空けてから読む。読む前に resume() する（戻ったあと止まったままの端末があるため）。
+// onend が届かない端末もあるので、待つ側は上限（speechLimitMs）を持つこと。
+export function speak(text, { onEnd, onFailed } = {}) {
   if (!speechSupported() || !speechHeard || !text) return false
   // 声の一覧は遅れて届くことがあるので、読むたびに選び直す
   prepareSpeech()
   if (!voice) return false
   try {
-    window.speechSynthesis.cancel()
+    const synth = window.speechSynthesis
+    clearTimeout(speakTimer)
+    const busy = Boolean(synth.speaking || synth.pending)
+    if (busy) synth.cancel()
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = "ja-JP"
     utterance.voice = voice
+    let ended = false
+    const finish = () => {
+      if (ended) return
+      ended = true
+      onEnd?.()
+    }
+    utterance.onend = finish
     utterance.onerror = (event) => {
+      finish()
       if (!NOT_FAILURES.includes(event?.error)) onFailed?.()
     }
-    window.speechSynthesis.speak(utterance)
+    const start = () => {
+      try {
+        synth.resume?.()
+        synth.speak(utterance)
+      } catch {
+        finish()
+        onFailed?.()
+      }
+    }
+    if (busy) speakTimer = setTimeout(start, FIXED.speechAfterCancelMs)
+    else start()
     return true
   } catch {
     return false
   }
 }
 
+// 読み終わるまで待つ（調整の説明など）。読めない時はすぐ、読み終わりが届かない時は上限で終わる
+export function speakAndWait(text) {
+  return new Promise((resolve) => {
+    let timer = null
+    const done = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    if (!speak(text, { onEnd: done })) return resolve()
+    timer = setTimeout(done, speechLimitMs(text))
+  })
+}
+
 export function stopSpeech() {
+  clearTimeout(speakTimer)
   try {
     if (speechSupported()) window.speechSynthesis.cancel()
   } catch {

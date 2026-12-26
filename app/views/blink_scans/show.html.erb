@@ -26,6 +26,8 @@
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
+           data-scan-speech-value="<%= { intro: t(".speech.intro"), confirm: t(".speech.confirm", name: "%{name}"), explain: t(".confirm_blink_hint"),
+                                         saved: t(".speech.saved", name: "%{name}"), unsure: t(".speech.unsure", name: "%{name}") }.to_json %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
            data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped camera-switch:setup@document->scan#cameraSetup camera-switch:lost@document->scan#cameraLost">
@@ -43,6 +45,16 @@
           </button>
         </div>
 
+        <%# 「項目の読み上げ」の入・切（介助者向け）。最初は入。押した状態は aria-pressed で伝え、見た目は入・切の文字で出す。
+            端末には残さない（ページを開き直すと入に戻る）。切でも、決まった時の「〇〇を伝えました」は読む %>
+        <button type="button" class="btn btn-outline border-stone-400 text-stone-800 text-lg" aria-pressed="true"
+                data-scan-target="itemSpeechButton" data-action="scan#toggleItemSpeech">
+          <span class="material-symbols-outlined" aria-hidden="true">record_voice_over</span>
+          <span><%= t(".item_speech.label") %></span>
+          <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="true"><%= t(".item_speech.on") %></span>
+          <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="false" hidden><%= t(".item_speech.off") %></span>
+        </button>
+
         <%# 「タップ・キーで開始」を押すように書いた説明。ボタンと同じく、カメラの準備〜練習の間は出さない（data-hide-during-camera-setup） %>
         <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle" data-hide-during-camera-setup><%= t(".intro") %></p>
 
@@ -56,6 +68,13 @@
                  data-camera-switch-wasm-base-value="/mediapipe/tasks-vision/1.2.3/wasm"
                  data-camera-switch-model-url-value="/mediapipe/models/face_landmarker-float16-1.task"
                  data-camera-switch-speech-trial-value="<%= t(".camera.speech_trial") %>"
+                 data-camera-switch-speech-value="<%= {
+                   open: t(".camera.calibration.open"), closed: t(".camera.calibration.closed"), calibrationDone: t(".camera.speech.calibration_done"),
+                   select: "#{t(".camera.practice.select")}。#{t(".camera.practice.select_sub")}",
+                   cancel: "#{t(".camera.practice.cancel")}。#{t(".camera.practice.cancel_sub")}",
+                   done: t(".camera.practice.done"), yesNote: t(".camera.practice.note.yes"), timeoutNote: t(".camera.practice.note.timeout"),
+                   item: t(".camera.practice.item"), no: t(".no"), yes: t(".yes")
+                 }.to_json %>"
                  data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
                  data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
           <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
@@ -187,9 +206,11 @@
         <% end %>
 
         <%# ここから下が本人の見る所。タップもキーと同じ「選ぶ」入力になる %>
+        <%# 光った項目・問いかけ・決まった文は、アプリが声で読む（scan_controller）。スクリーンリーダー（VoiceOver）と二重に読まれないよう、
+            ここは aria-live にしない（完了の表示も role="status" にしない）。読めなかった時の代わり（spokenFallback）と、介助者向けの知らせは role で伝える %>
         <%# scroll-mt-20 / scroll-mb-28: 光った項目や表示を画面内へ動かす時（scan_controller の keepInView）に、
             固定表示のヘッダー・下のメニューの下に隠れないようにする余白 %>
-        <div class="w-full flex flex-col items-center gap-6 focus:outline-none" aria-live="polite" tabindex="-1"
+        <div class="w-full flex flex-col items-center gap-6 focus:outline-none" tabindex="-1"
              data-scan-target="stage" data-action="click->scan#tap">
 
           <div class="grid grid-cols-2 md:grid-cols-3 gap-6 w-full p-2" data-scan-target="panel" data-screens="idle scanning">
@@ -201,7 +222,7 @@
               </div>
             <% end %>
             <div class="bg-stone-100 rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
-                 data-scan-target="item highlightable" data-key="scan:pause" data-kind="pause">
+                 data-scan-target="item highlightable" data-key="scan:pause" data-kind="pause" data-name="<%= t(".pause_item") %>">
               <span class="material-symbols-outlined !text-[52px] text-stone-500">pause_circle</span>
               <span class="text-3xl font-bold text-stone-900 leading-tight"><%= t(".pause_item") %></span>
             </div>
@@ -215,9 +236,9 @@
             <p class="text-2xl font-bold text-stone-800 text-center" data-scan-target="blinkHint" hidden><%= t(".confirm_blink_hint") %></p>
             <div class="grid grid-cols-2 gap-8 w-full p-2">
               <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28"
-                   data-scan-target="highlightable" data-key="confirm:no"><%= t(".no") %></div>
+                   data-scan-target="highlightable" data-key="confirm:no" data-name="<%= t(".no") %>"><%= t(".no") %></div>
               <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28"
-                   data-scan-target="highlightable" data-key="confirm:yes"><%= t(".yes") %></div>
+                   data-scan-target="highlightable" data-key="confirm:yes" data-name="<%= t(".yes") %>"><%= t(".yes") %></div>
             </div>
           </div>
 
@@ -237,7 +258,7 @@
           <%= t(".sending_html", name: tag.span(data: { scan_target: "pendingName" })) %>
         </p>
 
-        <div class="w-full rounded-2xl bg-white p-8 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" role="status" data-scan-target="panel" data-screens="done" hidden>
+        <div class="w-full rounded-2xl bg-white p-8 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="done" hidden>
           <span class="material-symbols-outlined !text-[72px] text-emerald-600">check_circle</span>
           <p class="text-4xl font-bold text-stone-900 leading-snug">
             <%= t(".done_html", name: tag.span(data: { scan_target: "doneName" })) %>

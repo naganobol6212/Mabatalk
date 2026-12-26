@@ -549,7 +549,8 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
       expect(page).to have_content(t("sending_html", name: "おちゃ"))
       wait_until_first_request_is_answered
-      expect(running_timers).to eq(clocks: 0, longWaits: 1)
+      # 送信中も時計は 1 本回る（返事が 2 秒来ない時に「伝えています」を読むため）
+      expect(running_timers).to eq(clocks: 1, longWaits: 1)
 
       hide_page
       expect(page.evaluate_script("window.firstSendSignal.aborted")).to be(true)
@@ -586,7 +587,8 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
       expect(page).to have_content(t("sending_html", name: "おちゃ"))
       wait_until_first_request_is_answered
-      expect(running_timers).to eq(clocks: 0, longWaits: 1)
+      # 送信中も時計は 1 本回る（返事が 2 秒来ない時に「伝えています」を読むため）
+      expect(running_timers).to eq(clocks: 1, longWaits: 1)
       page.execute_script(<<~JS)
         window.scanErrors = []
         window.addEventListener("error", (event) => window.scanErrors.push(String(event.message)))
@@ -740,9 +742,10 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       install_speech(auto_end: false)
       click_button t("start")
       expect(page).to have_css(highlighted(tea.key))
-      # 今までなら 1.8 秒で「みず」へ移る。読み終わるまでは「おちゃ」のまま（1 周して戻ったのと取り違えないよう、待たずに見る）
-      6.times do
-        sleep 0.5
+      # 今までなら 1.8 秒で「みず」へ移る。読み終わるまでは「おちゃ」のまま（1 周して戻ったのと取り違えないよう、待たずに見る）。
+      # 読み終わりが届かない時の上限（「おちゃ」は 2.75 秒）より前に見る
+      4.times do
+        sleep 0.6
         expect(page).to have_css(highlighted(tea.key), wait: 0)
       end
       end_speech
