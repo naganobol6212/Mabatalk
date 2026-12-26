@@ -309,16 +309,28 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(page).to have_no_css(".btn-primary, .text-primary", visible: :all)
     expect(page).to have_content(t("intro"))
 
+    # 準備〜練習の間は、上のボタンも、そのボタンを押すように書いた説明も出さない（画面に無いボタンを押すように読めるため）
     tap_camera(t("camera.sound_check"))
     expect(page).to have_no_button(t("start"))
+    expect(page).to have_no_content(t("intro"))
     tap_camera(t("camera.sound_yes"))
     expect(page).to have_content(t("camera.calibration.intro"), wait: 10)
     expect(page).to have_no_button(t("start"))
+    expect(page).to have_no_content(t("intro"))
     calibrate_eyes
     expect(page).to have_no_button(t("start"))
+    expect(page).to have_no_content(t("intro"))
     tap_camera(t("camera.practice.start_scan"))
     expect(page).to have_css(highlighted(tea.key), wait: 10)
     expect(page).to have_no_button(t("start"))
+  end
+
+  it "準備をやめてカメラを使わなくなったら（許可されない時）、上のボタンと説明が戻る" do
+    open_camera_scan(deny: true)
+    sound_check
+    expect(page).to have_content(t("camera.off.denied"), wait: 10)
+    expect(page).to have_button(t("start"))
+    expect(page).to have_content(t("intro"))
   end
 
   it "音の確認の途中で「タップ操作に切り替える」と、タップ・キーのスキャンがそのまま始まる" do
