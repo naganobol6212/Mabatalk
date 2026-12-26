@@ -100,6 +100,20 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         Object.assign(fake, changes)
         for (const worker of fake.workers) if (!worker.stopped) worker.postMessage({ type: "fake", state: state() })
       }
+      // 画面のスリープ止め（Wake Lock）を偽物にして、取った数・放した数を控える
+      fake.locks = 0
+      fake.released = 0
+      Object.defineProperty(navigator, "wakeLock", {
+        configurable: true,
+        value: { request: async () => { fake.locks++; return { release: async () => { fake.released++ } } } }
+      })
+      // 鳴らした音の高さを控える（音そのものは --mute-audio で出ない）
+      fake.tones = []
+      const realStart = OscillatorNode.prototype.start
+      OscillatorNode.prototype.start = function (...args) {
+        fake.tones.push(this.frequency.value)
+        return realStart.apply(this, args)
+      }
     JS
   end
 
@@ -108,7 +122,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
   end
 
   def fake_cam
-    page.evaluate_script("({ workers: fakeCam.workers.length, running: fakeCam.workers.filter((w) => !w.stopped).length, delegates: fakeCam.delegates, terminated: fakeCam.terminated, tracks: fakeCam.tracks.map((track) => track.readyState), results: fakeCam.results })")
+    page.evaluate_script("({ workers: fakeCam.workers.length, running: fakeCam.workers.filter((w) => !w.stopped).length, delegates: fakeCam.delegates, terminated: fakeCam.terminated, tracks: fakeCam.tracks.map((track) => track.readyState), results: fakeCam.results, locks: fakeCam.locks, released: fakeCam.released })")
   end
 
   # カメラと Worker の様子が expected になるまで待つ（カメラの許可・Worker の準備は非同期）
@@ -286,6 +300,51 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
   end
 
+  it "上のボタンは「タップ・キーで開始」で、「音を確かめて開始」より目立たない。カメラの準備から練習が終わるまでは出さない" do
+    open_camera_scan
+    start_button = find_button(t("start"))
+    expect(start_button[:class]).to include("btn-outline")
+    expect(camera.find_button(t("camera.sound_check"))[:class]).to include("bg-amber-700")
+    # 紫（DaisyUI の primary）のボタンは残さない
+    expect(page).to have_no_css(".btn-primary")
+    expect(page).to have_content(t("intro"))
+
+    tap_camera(t("camera.sound_check"))
+    expect(page).to have_no_button(t("start"))
+    tap_camera(t("camera.sound_yes"))
+    expect(page).to have_content(t("camera.calibration.intro"), wait: 10)
+    expect(page).to have_no_button(t("start"))
+    calibrate_eyes
+    expect(page).to have_no_button(t("start"))
+    tap_camera(t("camera.practice.start_scan"))
+    expect(page).to have_css(highlighted(tea.key), wait: 10)
+    expect(page).to have_no_button(t("start"))
+  end
+
+  it "音の確認の途中で「タップ操作に切り替える」と、タップ・キーのスキャンがそのまま始まる" do
+    open_camera_scan
+    tap_camera(t("camera.sound_check"))
+    tap_camera(t("camera.switch_to_tap"))
+
+    expect(page).to have_content(t("camera.off.tap"))
+    expect(page).to have_css(highlighted(tea.key), wait: 5)
+    press
+    expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+  end
+
+  it "練習の途中で「タップ操作に切り替える」と、カメラを止め、タップ・キーのスキャンがそのまま始まる" do
+    open_camera_scan
+    sound_check
+    calibrate_eyes
+    tap_camera(t("camera.switch_to_tap"))
+
+    expect(page).to have_content(t("camera.off.tap"))
+    expect_cam("running" => 0, "tracks" => [ "ended" ])
+    expect(page).to have_css(highlighted(tea.key), wait: 5)
+    press
+    expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+  end
+
   describe "スキャンにカメラを使っている時" do
     def start_camera
       open_camera_scan
@@ -347,6 +406,62 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       expect(page).to have_css(highlighted(water.key), wait: 10)
       press
       expect(page).to have_content(t("confirm_question_html", name: "みず"))
+    end
+
+    it "スキャンの「停止」でも、カメラ・Worker・画面のスリープ止めを放し、カメラの欄は止まったことを出す" do
+      start_camera
+      expect_cam("locks" => 1)
+      page.scroll_to(find_button(t("stop")), align: :center)
+      click_button t("stop")
+
+      expect(page).to have_button(t("start"))
+      expect(page).to have_content(t("camera.off.stopped"))
+      expect(page).to have_no_content(t("camera.running"))
+      expect_cam("running" => 0, "tracks" => [ "ended" ], "released" => 1)
+      expect(results_growing?).to be false
+    end
+
+    def expect_paused_after_camera_lost
+      expect(page).to have_content(t("camera.off.lost"), wait: 5)
+      expect(page).to have_content(t("camera_lost"))
+      expect(page).to have_content(t("paused"))
+      expect(page).to have_no_css("[data-highlighted]")
+      expect(page.evaluate_script("fakeCam.tones.filter((f) => f === 440).length")).to eq(2)
+      sleep 2
+      expect(page).to have_no_css("[data-highlighted]")
+    end
+
+    it "スキャン中にカメラが途中で止まると、キーの時計で進めず休止にし、音と文で介助者に知らせる。タップ・キーで再開できる" do
+      start_camera
+      set_eyes(CLOSED)
+      page.execute_script("for (const track of fakeCam.tracks) { track.stop(); track.dispatchEvent(new Event('ended')) }")
+
+      expect_paused_after_camera_lost
+      expect_cam("running" => 0, "released" => 1)
+      press
+      expect(page).to have_css(highlighted(tea.key), wait: 5)
+      expect(page).to have_no_content(t("camera_lost"))
+      # 再開の押下のすぐあとは、キーの受け付けを少し止めている（refractoryMs）
+      sleep 0.5
+      press
+      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+    end
+
+    it "スキャン中に Worker が落ちても休止にして知らせる。「カメラを再開」で取り直し、長いまばたきで再開できる" do
+      start_camera
+      page.execute_script("fakeCam.workers.at(-1).dispatchEvent(new Event('error'))")
+
+      expect_paused_after_camera_lost
+      expect_cam("running" => 0, "tracks" => [ "ended" ])
+      tap_camera(t("camera.restart"))
+      expect(page).to have_content(t("camera.running"))
+      expect_cam("workers" => 2, "running" => 1)
+      expect(page).to have_no_content(t("camera_lost"))
+      expect(page).to have_content(t("paused"))
+      # 結果が届き始める（「カメラの準備をしています」が消える）のを待ってから閉じる
+      expect(page).to have_no_css("[data-scan-target='waitReason'][data-reason='camera']:not([hidden])", wait: 10)
+      long_blink_on("[data-screens='paused']:not([hidden])")
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
     end
   end
 end
