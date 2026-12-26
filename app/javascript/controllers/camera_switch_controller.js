@@ -4,7 +4,7 @@ import { calibrate, checkSavedCalibration, settingsFromCalibration, toSavedCalib
 import { toBlinkFrame } from "../blink/face_summary.js"
 import { createPractice } from "../blink/practice.js"
 import { timingSettings } from "../blink/scan_session.js"
-import { playSound, prepareSound, prepareSpeech, setSpeechHeard, speak, wakeSound } from "../blink/sound.js"
+import { playSound, prepareSound, prepareSpeech, restoreSound, setSpeechHeard, speak } from "../blink/sound.js"
 
 // まばたき入力のカメラ。カメラ・推論（module Worker）・撮る時の札付け・停止と再開・
 // 「音を確かめて開始」から調整・練習までの流れを受け持つ。
@@ -99,7 +99,7 @@ export default class extends Controller {
 
   // 聞こえた。カメラの準備へ
   soundDone() {
-    wakeSound()
+    restoreSound()
     this.acquire({ forScan: false })
   }
 
@@ -119,7 +119,7 @@ export default class extends Controller {
   }
 
   startCalibration() {
-    wakeSound()
+    restoreSound()
     this.measure(this.run)
   }
 
@@ -199,8 +199,8 @@ export default class extends Controller {
     if (this.resumeTo === "scan") this.notifyStatus("starting")
   }
 
+  // 合図の音は何もしなくてよい（最初のタップで準備した audio 要素は、戻ったあともタップなしで鳴る）
   reveal() {
-    wakeSound()
     const resumeTo = this.resumeTo
     this.resumeTo = null
     if (resumeTo) this.acquire({ forScan: resumeTo === "scan" })
