@@ -421,7 +421,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       within(camera) do
         expect(page).to have_css(".text-3xl.font-bold", text: t("camera.practice.cancel"), wait: 10)
         expect(page).to have_content(t("camera.practice.cancel_sub"))
-        expect(page).to have_no_content(t("camera.practice.select"))
+        expect(page).to have_no_content(t("camera.practice.select_sub"))
       end
       expect(page).to have_css(practice_lit("confirm:no"), wait: 10)
       expect(in_view?("[data-practice-key='confirm:no']")).to be true
