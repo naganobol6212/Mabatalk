@@ -107,23 +107,168 @@ function paths(cold) {
 }
 
 // ---------- 音（合図） ----------
+// 目を閉じている間は画面が見えないので、合図は音（ビープ）と日本語の読み上げで出す。
+//   閉じて＝高い音（2 回）、開けて＝低い音（1 回・長め）。時間の基準はビープ音（読み上げは遅れることがある）
+//   消音モードでも鳴るよう、audioSession を playback にする（Safari 16.4 以降）。無い時は無音の <audio> を流して同じ状態にする
+// 音の処理はオーディオスレッドと OS の読み上げで行い、フレームの処理の流れには入れない（計測値に影響させない）
+const TONE = { close: 1175, open: 392, tick: 784 };
 let audioCtx = null;
-function ensureAudio() {
-  try {
-    audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-    if (audioCtx.state === "suspended") audioCtx.resume();
-  } catch { /* 音が出なくても画面の合図で進める */ }
+let silentEl = null;
+let jaVoice = null;
+let speechOk = "speechSynthesis" in window;
+const audioLog = []; // 書き出し用（localStorage には入れない）
+function logAudio(ev) {
+  if (audioLog.length < 200) audioLog.push({ t: Math.round(performance.now()), ev, ctx: audioCtx?.state ?? null, session: navigator.audioSession?.type ?? null });
 }
-function beep(freq, ms) {
+function setPlaybackSession() {
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== "playback") {
+      navigator.audioSession.type = "playback";
+      logAudio("audioSession=playback");
+    }
+  } catch (e) { logAudio(`audioSession 失敗: ${e?.message || e}`); }
+}
+function startSilentAudio() {
+  // audioSession が無いブラウザ向けの昔からのやり方：<audio> を鳴らしていると消音スイッチで Web Audio が止まらない
+  if (navigator.audioSession || silentEl) return;
+  try {
+    const rate = 8000;
+    const n = rate; // 1 秒の無音
+    const buf = new ArrayBuffer(44 + n);
+    const v = new DataView(buf);
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); v.setUint32(4, 36 + n, true); w(8, "WAVE"); w(12, "fmt ");
+    v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, rate, true); v.setUint32(28, rate, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true);
+    w(36, "data"); v.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) v.setUint8(44 + i, 128);
+    silentEl = new Audio(URL.createObjectURL(new Blob([buf], { type: "audio/wav" })));
+    silentEl.loop = true;
+    silentEl.setAttribute("playsinline", "");
+    silentEl.play().catch(() => {});
+    logAudio("silent <audio> fallback");
+  } catch { /* 無視 */ }
+}
+function pickVoice() {
+  if (!speechOk) return;
+  try {
+    const vs = speechSynthesis.getVoices();
+    jaVoice = vs.find((x) => x.lang === "ja-JP" && x.localService) || vs.find((x) => /^ja/i.test(x.lang)) || null;
+  } catch { jaVoice = null; }
+}
+if (speechOk) {
+  pickVoice();
+  try { speechSynthesis.addEventListener("voiceschanged", pickVoice); } catch { /* 無視 */ }
+}
+// タップの処理の中で呼ぶ（iPad はタップの中でないと音も読み上げも始まらない）
+function ensureAudio() {
+  setPlaybackSession();
+  try {
+    if (!audioCtx) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      audioCtx.addEventListener("statechange", () => { logAudio("statechange"); renderAudioStatus(); });
+      logAudio("created");
+    }
+    // 無音を一瞬鳴らして、出力を確実に起こす
+    const b = audioCtx.createBuffer(1, 1, 22050);
+    const s = audioCtx.createBufferSource();
+    s.buffer = b;
+    s.connect(audioCtx.destination);
+    s.start(0);
+  } catch { /* 音が出なくても画面の合図で進める */ }
+  resumeAudio("tap");
+  startSilentAudio();
+  if (speechOk && !speechWarm) {
+    // 読み上げもタップの中で一度使っておく（音量 0 の短い発話）
+    try {
+      const u = new SpeechSynthesisUtterance("。");
+      u.lang = "ja-JP";
+      u.volume = 0;
+      speechSynthesis.speak(u);
+      speechWarm = true;
+    } catch { speechOk = false; }
+  }
+  renderAudioStatus();
+}
+let speechWarm = false;
+function resumeAudio(why) {
+  setPlaybackSession();
+  if (silentEl?.paused) silentEl.play().catch(() => {});
   if (!audioCtx) return;
+  if (audioCtx.state !== "running") {
+    logAudio(`resume (${why})`);
+    audioCtx.resume().catch(() => {}).finally(renderAudioStatus);
+  }
+}
+function tone(freq, ms, at = 0) {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime + at;
   const o = audioCtx.createOscillator();
   const g = audioCtx.createGain();
+  o.type = "sine";
   o.frequency.value = freq;
-  g.gain.value = 0.15;
+  g.gain.setValueAtTime(0, t0);
+  g.gain.linearRampToValueAtTime(0.35, t0 + 0.01);
+  g.gain.setValueAtTime(0.35, t0 + ms / 1000 - 0.03);
+  g.gain.linearRampToValueAtTime(0, t0 + ms / 1000);
   o.connect(g).connect(audioCtx.destination);
-  o.start();
-  o.stop(audioCtx.currentTime + ms / 1000);
+  o.start(t0);
+  o.stop(t0 + ms / 1000 + 0.02);
 }
+function say(text) {
+  if (!speechOk) return;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "ja-JP";
+    if (jaVoice) u.voice = jaVoice;
+    u.rate = 1.1;
+    u.volume = 1;
+    speechSynthesis.speak(u);
+  } catch { /* 読み上げが使えなくてもビープ音で進める */ }
+}
+// 合図。ビープ音を先に（時間の基準）、読み上げはそのあと
+function signal(kind, words) {
+  resumeAudio(kind);
+  if (kind === "close") { tone(TONE.close, 160); tone(TONE.close, 160, 0.22); }
+  else if (kind === "open") tone(TONE.open, 450);
+  else tone(TONE.tick, 90);
+  if (words) say(words);
+  logAudio(`signal ${kind}`);
+  if (audioCtx && audioCtx.state !== "running" && $("cue-warn")) $("cue-warn").hidden = false;
+}
+async function countdown(title, n = 3) {
+  say(`${title}。${n}秒後に始めます`);
+  for (let s = n; s > 0; s--) {
+    cue(`${title}：あと ${s} 秒で始めます`);
+    signal("tick");
+    await sleep(1000);
+  }
+}
+function renderAudioStatus() {
+  const el = $("audio-status");
+  if (!el) return;
+  const ctx = audioCtx ? { running: "動いています", suspended: "止まっています", interrupted: "中断されています", closed: "閉じています" }[audioCtx.state] || audioCtx.state : "まだ準備していません";
+  const session = navigator.audioSession ? `audioSession：${navigator.audioSession.type}` : "audioSession：なし（無音の audio で代用）";
+  const voice = !speechOk ? "読み上げ：使えません（ビープ音だけで進みます）" : jaVoice ? `日本語の声：${jaVoice.name}` : "日本語の声：見つかりません（ビープ音だけで進みます）";
+  el.textContent = `音：${ctx}・${session}・${voice}`;
+  if (audioCtx?.state === "running" && $("cue-warn")) $("cue-warn").hidden = true;
+}
+async function soundCheck() {
+  ensureAudio();
+  await sleep(150);
+  cue("「閉じて」の合図（高い音 2 回）");
+  signal("close", "閉じて");
+  await sleep(1600);
+  cue("「開けて」の合図（低い音 1 回）");
+  signal("open", "開けて");
+  await sleep(1400);
+  cue("");
+  renderAudioStatus();
+}
+// どこをタップしても、止まった音を起こし直す
+document.addEventListener("pointerdown", () => { if (audioCtx && audioCtx.state !== "running") resumeAudio("pointerdown"); }, { capture: true, passive: true });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeAudio("visible"); });
 function cue(text) {
   $("cue").textContent = text || "";
   $("cue").hidden = !text;
@@ -468,6 +613,7 @@ async function startRun(cfg) {
   try {
     const c0 = performance.now();
     r.stream = await openCamera();
+    resumeAudio("camera"); // カメラの開始で音が止まることがあるので起こし直す
     r.startup.cameraMs = Math.round(performance.now() - c0);
     r.video = trackSettings(r.stream);
     const p = paths(cfg.cold);
@@ -632,6 +778,7 @@ function resume(why) {
     try {
       await requestWakeLock();
       r.stream = await openCamera();
+      resumeAudio("camera-resume");
       const e = r.cfg.mode === "worker" ? new WorkerEngine(paths(false)) : new MainEngine(paths(false));
       await e.init(r.cfg.delegate);
       r.engine = e;
@@ -652,12 +799,23 @@ window.addEventListener("pagehide", () => suspend("pagehide"));
 window.addEventListener("pageshow", (e) => { if (e.persisted) resume("pageshow"); });
 
 // ---------- 合図付きのテスト ----------
+// 合図付きテストの間は、時間切れで回を終わらせない（テストの途中で切れないように）
+async function withTest(r, fn) {
+  r.testing = (r.testing || 0) + 1;
+  try { return await fn(); } finally { r.testing--; }
+}
+
 async function calibrate(r = run) {
   if (!r || r.done || r.measureStart == null) return alert("先に「開始」して、結果が出始めてから押してください。");
   ensureAudio();
-  const collect = async (label, freq) => {
+  return withTest(r, () => calibrateBody(r));
+}
+async function calibrateBody(r) {
+  await countdown("調整");
+  if (r.done) return;
+  const collect = async (label, kind, words) => {
     cue(label);
-    beep(freq, 200);
+    signal(kind, words);
     await sleep(700);
     const arr = [];
     r.sampleSink = arr;
@@ -665,9 +823,11 @@ async function calibrate(r = run) {
     r.sampleSink = null;
     return arr;
   };
-  const open = await collect("目を開けたまま、画面を見てください（3 秒）", 660);
-  const closed = await collect("目を閉じてください（3 秒）", 880);
-  beep(440, 300);
+  const open = await collect("目を開けたまま、画面を見てください（3 秒）", "open", "目を開けて、画面を見てください");
+  const closed = await collect("目を閉じてください（3 秒）", "close", "閉じて");
+  cue("目を開けてください");
+  signal("open", "開けて");
+  await sleep(500);
   cue("");
   if (r.done) return;
   const med = (a, k) => median(a.map((x) => x[k]));
@@ -695,15 +855,19 @@ async function calibrate(r = run) {
 async function guidedLong(r = run) {
   if (!r || r.done || r.measureStart == null) return alert("先に「開始」して、結果が出始めてから押してください。");
   ensureAudio();
+  return withTest(r, () => guidedLongBody(r));
+}
+async function guidedLongBody(r) {
+  await countdown("長いまばたき 10 回");
   const g = { prompts: 0, recognized: 0, canceled: 0, results: [] };
   r.blink.guidedLong = g;
   for (let i = 0; i < 10 && !r.done; i++) {
     cue(`${i + 1}/10 目を閉じて`);
-    beep(880, 150);
     const tp = performance.now();
+    signal("close", "閉じて");
     await sleep(1300);
     cue(`${i + 1}/10 目を開けて`);
-    beep(440, 150);
+    signal("open", "開けて");
     await sleep(2700);
     if (r.done) break;
     const evs = r.events.filter((e) => e.t >= tp && e.t < tp + 3800);
@@ -720,13 +884,17 @@ async function guidedLong(r = run) {
 async function normalBlinkTest(r = run) {
   if (!r || r.done || r.measureStart == null) return alert("先に「開始」して、結果が出始めてから押してください。");
   ensureAudio();
-  beep(660, 200);
+  return withTest(r, () => normalBlinkBody(r));
+}
+async function normalBlinkBody(r) {
+  await countdown("ふつうのまばたき 30 秒");
+  signal("tick", "ふつうにまばたきしながら、画面を見てください");
   const t0 = performance.now();
   for (let s = 30; s > 0 && !r.done; s--) {
     cue(`ふつうにまばたきしながら画面を見てください（あと ${s} 秒）`);
     await sleep(1000);
   }
-  beep(440, 300);
+  signal("tick", "おわりです");
   cue("");
   const evs = r.events.filter((e) => e.t >= t0);
   r.blink.normalBlink = {
@@ -751,7 +919,7 @@ async function runComparison() {
     const r = await startRun({ mode, delegate, plannedSec: sec, cold: i === 0 && $("cold").checked, purpose: "比較" });
     if (withGuided && !r.done) {
       while (!r.done && r.measureStart == null) await sleep(200);
-      await sleep(3000);
+      await sleep(1500);
       // しきい値が仮のままだと、開いた目のスコアが高い人で長いまばたきを数えられないので、先に 1 回調整する
       if (!r.done && thresholds().provisional) { await calibrate(r); await sleep(1500); }
       if (!r.done) await guidedLong(r);
@@ -788,7 +956,7 @@ function updateLive() {
   const r = run;
   if (!r || r.done) return;
   const elapsed = r.measureStart ? (performance.now() - r.measureStart) / 1000 : 0;
-  if (r.measureStart && elapsed >= r.cfg.plannedSec) { finishRun(r, "time"); return; }
+  if (r.measureStart && elapsed >= r.cfg.plannedSec && !r.testing) { finishRun(r, "time"); return; }
   if (r.measureStart && !r.suspended) {
     $("status").textContent = `動作中：${r.cfg.mode === "worker" ? "Worker" : "画面側"}＋${r.cfg.delegate}　${Math.floor(elapsed)} / ${r.cfg.plannedSec} 秒`;
   } else if (r.suspended) $("status").textContent = "一時停止中（画面が隠れたため）";
@@ -868,6 +1036,7 @@ function exportData() {
     device: deviceInfo(),
     manual: readManual(),
     thresholds: thresholds(),
+    audio: { state: audioCtx?.state ?? null, session: navigator.audioSession?.type ?? null, speech: speechOk, voice: jaVoice?.name ?? null, log: audioLog.slice(-100) },
     runs: store.runs.map((s) => ({ ...s, evaluation: evaluate(s) })),
     notes: [
       "映像・画像・フレームごとのスコアは含まない。frames は時間の数字と有効/無効の理由だけ。",
@@ -931,6 +1100,7 @@ $("tap").addEventListener("pointerdown", (e) => {
   requestAnimationFrame(() => { if (r && !r.done) r.a.tap.push(performance.now() - t); });
 });
 $("calib").addEventListener("click", () => calibrate());
+$("soundcheck")?.addEventListener("click", soundCheck);
 $("guided").addEventListener("click", () => guidedLong());
 $("normal").addEventListener("click", () => normalBlinkTest());
 $("copy").addEventListener("click", copyJson);
@@ -957,8 +1127,9 @@ for (const k of MANUAL_FIELDS) {
   if (!window.isSecureContext) $("insecure").hidden = false;
   if (!$("m-launch").value) $("m-launch").value = d.standalone ? "ホーム画面から" : "Safari のタブ";
   renderThresholds();
+  renderAudioStatus();
   renderCriteria();
   renderResults();
   setRunningUI(false);
-  window.__blinkMeasure = { exportData, store, get run() { return run; }, get audioState() { return audioCtx?.state ?? null; } }; // Mac の自動確認用
+  window.__blinkMeasure = { exportData, store, get run() { return run; }, get audioState() { return audioCtx?.state ?? null; }, get audioLog() { return audioLog; } }; // Mac の自動確認用
 })();

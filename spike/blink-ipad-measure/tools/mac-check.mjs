@@ -48,6 +48,10 @@ async function click(sel) {
 await send("Runtime.enable");
 for (let i = 0; i < 60; i++) { if (await evaluate(`document.getElementById("env")?.textContent`)) break; await sleep(500); }
 console.log("env:", await evaluate(`document.getElementById("env").textContent`));
+// 音を確かめるボタン（Chrome は --mute-audio なのでスピーカーには出ない。AudioContext の状態と合図の記録で確かめる）
+await click("#soundcheck");
+await sleep(3500);
+console.log("音を確かめる:", await evaluate(`document.getElementById("audio-status").textContent + " | " + JSON.stringify(window.__blinkMeasure.audioLog.map((x) => x.ev))`));
 
 // 1) 4 通りの比較（合図テストなし）
 await evaluate(`document.getElementById("cmp-sec").innerHTML += '<option value="${sec}">${sec}</option>'; document.getElementById("cmp-sec").value = "${sec}"; document.getElementById("cmp-guided").checked = false; document.getElementById("cold").checked = ${process.env.COLD ? "true" : "false"};`);
@@ -78,16 +82,16 @@ if (process.argv[4] === "extra") {
   await sleep(2000);
   await evaluate(`window.alert = (m) => console.log("alert:", m)`);
   await click("#calib");
-  await sleep(9000);
+  await sleep(13000);
   // visibilitychange を擬似的に起こす（ヘッドレスでは本物のタブ切替ができないため）
   await evaluate(`Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); document.dispatchEvent(new Event("visibilitychange"));`);
   await sleep(1500);
   await evaluate(`Object.defineProperty(document, "hidden", { configurable: true, get: () => false }); document.dispatchEvent(new Event("visibilitychange"));`);
   await sleep(4000);
   await click("#guided");
-  await sleep(42000);
+  await sleep(46000);
   await click("#normal");
-  await sleep(33000);
+  await sleep(37000);
   await click("#stop");
   await sleep(2000);
 }

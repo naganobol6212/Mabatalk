@@ -34,6 +34,9 @@
   .scan { display:grid; grid-template-columns: repeat(4, 1fr); gap:6px; margin-top:8px; }
   .scan-cell { padding:10px; text-align:center; border:2px solid var(--line); border-radius:8px; font-size:14px; }
   .scan-cell.on { border-color:var(--acc); background:#1f6feb33; }
+  #cue-warn { position:fixed; left:0; right:0; bottom:0; padding:14px 16px; text-align:center; font-size:20px; font-weight:700; background:#b3261e; color:#fff; z-index:11; }
+  .soundbox { border:2px solid var(--acc); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+  button.big { font-size:20px; padding:14px 22px; }
   #cue { position:fixed; left:0; right:0; top:0; padding:24px 16px; text-align:center; font-size:32px; font-weight:700; background:#000c; color:#fff; z-index:10; }
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th, td { border-bottom:1px solid var(--line); padding:5px 6px; text-align:left; vertical-align:top; }
@@ -49,6 +52,7 @@
 </head>
 <body>
 <div id="cue" hidden></div>
+<div id="cue-warn" hidden>音が止まっています。画面のどこかをタップしてください</div>
 <main>
   <h1>まばたき計測（PR0.5・iPad 実機）</h1>
   <p class="muted">Worker 版と画面側版を同じ条件で比べます。映像はこの端末の中だけで処理し、どこにも送りません。残るのは時間の数字と集計だけです（この端末の中）。MediaPipe tasks-vision 1.2.3・face_landmarker float16/1・前面カメラ 640×480。</p>
@@ -74,12 +78,18 @@
 
   <section>
     <h2>2. 測る</h2>
+    <div class="soundbox">
+      <div class="row"><button id="soundcheck" class="primary big">🔊 音を確かめる（測る前に必ず）</button></div>
+      <p>「閉じて」は高い音 2 回、「開けて」は低い音 1 回。声でも「閉じて」「開けて」と言います（声が無い iPad ではビープ音だけ）。消音モードでも鳴るようにしてあります。</p>
+      <p class="muted">鳴らない時：本体の音量ボタンで音量を上げる／コントロールセンターの消音モード（ベル）をオフにする／Bluetooth のイヤホンなどに繋がっていないか見る。それから、もう一度押す。</p>
+      <p class="muted" id="audio-status"></p>
+    </div>
     <div class="row">
       <button id="compare" class="primary" data-start>4 通りを順に比べる</button>
       <label>各 <select id="cmp-sec"><option value="60" selected>60 秒</option><option value="120">120 秒</option><option value="20">20 秒（お試し）</option></select></label>
       <label><input type="checkbox" id="cmp-guided" checked> 各組み合わせで「長いまばたき 10 回」も測る（音と画面で合図。まだ調整していなければ最初に「調整」も行う）</label>
     </div>
-    <p class="muted">順番：Worker＋GPU → 画面側＋GPU → Worker＋CPU → 画面側＋CPU。カメラの許可を求められたら「許可」。正面に座り、合図「目を閉じて」で閉じ、「目を開けて」で開けてください。</p>
+    <p class="muted">順番：Worker＋GPU → 画面側＋GPU → Worker＋CPU → 画面側＋CPU。カメラの許可を求められたら「許可」。正面に座り、「閉じて」（高い音 2 回）で目を閉じ、「開けて」（低い音 1 回）で開けてください。調整と長いまばたきの前には 3 秒の予告（短い音 3 回）があります。</p>
     <div class="row">
       <label>版 <select id="mode"><option value="worker">Worker</option><option value="main">画面側（メインスレッド）</option></select></label>
       <label>処理 <select id="delegate"><option>GPU</option><option>CPU</option></select></label>
@@ -145,6 +155,6 @@
     <p class="muted">このページで測らないもの：音・日本語の読み上げ（PR3c）、記録と二重送信（PR2・PR3b）、介助者の顔・顔の入れ替わり・項目の境目（PR1 の判定モジュールと画面がそろってから）。保持の試算は PR1 の判定モジュールではなく、速さが保持を壊すかを見るための簡易版です。</p>
   </section>
 </main>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=20261226-sound"></script>
 </body>
 </html>
