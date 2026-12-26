@@ -46,7 +46,7 @@
         <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle"><%= t(".intro") %></p>
 
         <%# まばたき入力のカメラ（camera_switch_controller）。スキャン（外側の scan）の中に置くが、呼び合わずイベントだけでやりとりする。
-            「開始」ボタンの下に置く（キー・タップだけで使う時の「開始」の位置を変えない）。
+            「タップ・キーで開始」ボタンの下に置く（キー・タップだけで使う時の開始ボタンの位置を変えない）。
             Worker・WASM・モデルの場所は data 属性で渡す。時間の設定は data-camera-switch-settings-value で上書きできる（system spec 用） %>
         <section class="w-full rounded-2xl bg-white p-4 flex flex-col items-center gap-4 text-center"
                  aria-label="<%= t(".camera.heading") %>"
