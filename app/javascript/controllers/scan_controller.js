@@ -73,7 +73,7 @@ export default class extends Controller {
   }
 
   start() {
-    // 「開始」のタップで、止まっていた合図の音も起こし直す（準備していない・鳴らせる時は何もしない）
+    // 「開始」のタップで、鳴らせなくなった合図の音も使えるようにし直す（準備していない・鳴らせる時は何もしない）
     restoreSound()
     // 読み上げの声の一覧を読んでおく（キー・タップだけで使う時も、選んだ文を読む）
     prepareSpeech()
@@ -159,7 +159,7 @@ export default class extends Controller {
   }
 
   keydown(event) {
-    // キーも操作に数えられるので、合図の音が止まっていればキーでも戻す
+    // キーも操作に数えられるので、合図の音が鳴らせなくなっていればキーでも戻す
     restoreSound()
     const onControl = event.target instanceof Element && event.target.closest(CONTROLS) !== null
     const intent = keyIntent({

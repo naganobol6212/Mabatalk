@@ -239,6 +239,7 @@ RSpec.describe "まばたきスキャン画面", type: :request do
           "script-src" => [ "'self'", "'wasm-unsafe-eval'" ],
           "worker-src" => [ "'self'" ],
           "connect-src" => [ "'self'" ],
+          "media-src" => [ "'self'" ],
           "img-src" => [ "'self'", "data:" ],
           "style-src" => [ "'self'", "https://fonts.googleapis.com" ],
           "font-src" => [ "'self'", "https://fonts.gstatic.com" ],
@@ -246,6 +247,18 @@ RSpec.describe "まばたきスキャン画面", type: :request do
           "base-uri" => [ "'self'" ],
           "frame-ancestors" => [ "'none'" ]
         )
+      end
+
+      it "合図の音（audio 要素で鳴らす 4 つ）は、同じサイトから 1 秒未満の WAV で配る" do
+        %w[pon cue finish alert].each do |name|
+          get "/blink/sounds/#{name}.wav"
+
+          expect(response).to have_http_status(:ok)
+          expect(response.body.byteslice(0, 4)).to eq("RIFF")
+          expect(response.body.byteslice(8, 4)).to eq("WAVE")
+          rate, bytes = response.body.unpack("x24V x12V")
+          expect(bytes.to_f / (rate * 2)).to be < 1.0
+        end
       end
 
       it "ふつうの画面（定型文一覧）には CSP が付かない" do
