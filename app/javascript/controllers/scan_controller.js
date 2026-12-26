@@ -28,7 +28,8 @@ import { playSound } from "../blink/sound.js"
 //       練習を終えた時・カメラを再開した時・タップ操作に切り替えた時にスキャンを始める /
 //       カメラの準備を始めた時・介助者がカメラを止めた時にスキャンを止める
 //   受け取る camera-switch:setup { active }
-//       カメラの準備（音の確認〜練習）の間は true。そのあいだは「タップ・キーで開始」を出さない（取り違えて押さないように）
+//       カメラの準備（音の確認〜練習）の間は true。そのあいだは「タップ・キーで開始」と、それを押すように書いた説明
+//       （data-hide-during-camera-setup の付いた表示）を出さない（取り違えて押さないように）
 //   受け取る camera-switch:lost
 //       カメラでスキャン中に、カメラ・Worker が途中で止まった。休止にし（scan_session の cameraLost）、介助者を呼ぶ音を鳴らす。
 //       このあとに status off が届き、時計の持ち主はキーに戻る（休止中なので、タップ・キーで再開するまで進まない）
@@ -283,7 +284,10 @@ export default class extends Controller {
     if (signature === this.rendered) return
     this.rendered = signature
 
-    for (const panel of this.panelTargets) panel.hidden = !panel.dataset.screens.split(" ").includes(view.screen)
+    for (const panel of this.panelTargets) {
+      const setupHidden = this.cameraSetupActive && panel.hasAttribute("data-hide-during-camera-setup")
+      panel.hidden = setupHidden || !panel.dataset.screens.split(" ").includes(view.screen)
+    }
     this.startButtonTarget.hidden = view.screen !== "idle" || this.cameraSetupActive
     this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
