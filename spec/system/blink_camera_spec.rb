@@ -332,7 +332,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(start_button[:class]).to include("btn-outline")
     expect(camera.find_button(t("camera.sound_check"))[:class]).to include("bg-amber-700")
     # 紫（DaisyUI の primary）のボタンは残さない
-    expect(page).to have_no_css(".btn-primary")
+    expect(page).to have_no_css(".btn-primary, .text-primary", visible: :all)
     expect(page).to have_content(t("intro"))
 
     tap_camera(t("camera.sound_check"))
