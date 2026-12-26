@@ -575,4 +575,134 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       expect(page).to have_css(highlighted(tea.key), wait: 10)
     end
   end
+
+  # iPad の Safari の音（Web Audio）の動きを真似る。
+  #   ・タップ・キーの処理の中（ユーザーの操作）で作った・起こした音だけが鳴る（running）
+  #   ・ホームに出ると interrupted になり、戻っても、操作の外の resume() では戻らない（WebKit の既知の不具合 273511・281955 など）
+  #   ・interrupted のまま固まった音は、操作の中の resume() でも戻らないことがある。新しく作り直せば鳴る
+  # 鳴った音のうち、聞こえたもの（その時 running だったもの）を heard に数える
+  def install_ios_audio
+    page.execute_script(<<~JS)
+      const audio = { contexts: [], heard: [], silent: [], inGesture: false }
+      window.fakeAudio = audio
+      for (const type of ["click", "keydown", "touchend"]) {
+        window.addEventListener(type, () => { audio.inGesture = true; setTimeout(() => { audio.inGesture = false }, 0) }, true)
+      }
+      class FakeAudioContext extends EventTarget {
+        constructor() {
+          super()
+          this.state = audio.inGesture ? "running" : "suspended"
+          this.currentTime = 0
+          this.destination = {}
+          audio.contexts.push(this)
+        }
+        setState(state) {
+          if (this.state === state) return
+          this.state = state
+          this.dispatchEvent(new Event("statechange"))
+        }
+        resume() {
+          if (this.state === "suspended" && audio.inGesture) this.setState("running")
+          return Promise.resolve()
+        }
+        suspend() { return Promise.resolve() }
+        close() { this.setState("closed"); return Promise.resolve() }
+        createBuffer() { return {} }
+        createBufferSource() { return { connect() {}, start() {} } }
+        createGain() {
+          return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect(node) { return node } }
+        }
+        createOscillator() {
+          const context = this
+          return {
+            frequency: { value: 0 },
+            connect(node) { return node },
+            start() { (context.state === "running" ? audio.heard : audio.silent).push(this.frequency.value) },
+            stop() {}
+          }
+        }
+      }
+      window.AudioContext = FakeAudioContext
+      // ホームに出た時: 今の音は interrupted になる
+      audio.interrupt = () => { for (const context of audio.contexts) if (context.state !== "closed") context.setState("interrupted") }
+      audio.current = () => audio.contexts.filter((context) => context.state !== "closed").at(-1)?.state ?? null
+    JS
+  end
+
+  def heard_pons
+    page.evaluate_script("fakeAudio.heard.filter((f) => f === 880).length")
+  end
+
+  describe "ホームに出て戻ったあとの音（iPad の Safari を真似る）" do
+    def start_camera_with_ios_audio
+      open_camera_scan
+      install_ios_audio
+      sound_check
+      calibrate_eyes
+      tap_camera(t("camera.practice.start_scan"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+    end
+
+    def go_home_and_back
+      page.execute_script("fakeAudio.interrupt()")
+      hide_page
+      show_page
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+    end
+
+    it "戻ったあと音が鳴らせない時は、黙って進めず、介助者に「音を戻す」を出す。押すと合図の音が戻る" do
+      start_camera_with_ios_audio
+      before = heard_pons
+      go_home_and_back
+
+      expect(page).to have_content(t("sound_lost"), wait: 5)
+      tap_scan_button(t("sound_restore"))
+      expect(page).to have_no_content(t("sound_lost"), wait: 5)
+      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
+
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
+      expect(heard_pons).to eq(before + 1)
+    end
+
+    it "スキャンの「停止」→「カメラを再開」のタップで、止まっていた音を起こし直す" do
+      start_camera_with_ios_audio
+      go_home_and_back
+      tap_scan_button(t("stop"))
+      tap_camera(t("camera.restart"))
+
+      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
+      expect(page).to have_no_content(t("sound_lost"))
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
+      expect(page.evaluate_script("fakeAudio.silent.filter((f) => f === 880).length")).to eq(0)
+    end
+
+    it "スキャンの「停止」→「タップ・キーで開始」のタップでも、止まっていた音を起こし直す" do
+      start_camera_with_ios_audio
+      go_home_and_back
+      tap_scan_button(t("stop"))
+      tap_scan_button(t("start"))
+
+      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
+      expect(page).to have_no_content(t("sound_lost"))
+    end
+
+    it "音を準備していない時（タップ・キーだけ）は、「音を戻す」を出さない" do
+      open_camera_scan
+      install_ios_audio
+      tap_scan_button(t("start"))
+      hide_page
+      show_page
+      sleep 1.2
+      expect(page).to have_no_content(t("sound_lost"))
+    end
+  end
+
+  # スキャン側のボタンを押す。下の固定メニューに隠れないよう、画面の真ん中まで動かしてから押す
+  def tap_scan_button(label)
+    button = find_button(label)
+    page.scroll_to(button, align: :center)
+    button.click
+  end
 end

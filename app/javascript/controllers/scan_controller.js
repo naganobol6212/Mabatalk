@@ -4,7 +4,7 @@ import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
-import { playSound, prepareSpeech, speak, stopSpeech } from "../blink/sound.js"
+import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../blink/sound.js"
 
 // まばたきスキャン画面。状態の進め方は blink/scan_session.js（DOM なし）に任せ、
 // ここは「入力を渡す・時計を回す・記録を送る・画面に出す」だけをする。
@@ -73,6 +73,8 @@ export default class extends Controller {
   }
 
   start() {
+    // 「開始」のタップで、止まっていた合図の音も起こし直す（準備していない・鳴らせる時は何もしない）
+    restoreSound()
     // 読み上げの声の一覧を読んでおく（キー・タップだけで使う時も、選んだ文を読む）
     prepareSpeech()
     if (!this.session) this.prepare()
@@ -157,6 +159,8 @@ export default class extends Controller {
   }
 
   keydown(event) {
+    // キーも操作に数えられるので、合図の音が止まっていればキーでも戻す
+    restoreSound()
     const onControl = event.target instanceof Element && event.target.closest(CONTROLS) !== null
     const intent = keyIntent({
       key: event.key,
