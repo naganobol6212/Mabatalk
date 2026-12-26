@@ -4,7 +4,7 @@ import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
-import { playSound, prepareSpeech, restoreSound, speak, stopSpeech, watchSound } from "../blink/sound.js"
+import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../blink/sound.js"
 
 // まばたきスキャン画面。状態の進め方は blink/scan_session.js（DOM なし）に任せ、
 // ここは「入力を渡す・時計を回す・記録を送る・画面に出す」だけをする。
@@ -53,7 +53,7 @@ export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
     "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback",
-    "cameraLostNote", "soundLostNote"
+    "cameraLostNote"
   ]
   static values = { url: String, settings: Object }
   static classes = ["highlight", "waiting"]
@@ -62,31 +62,18 @@ export default class extends Controller {
     this.session = null
     this.camera = { status: "off", calibration: null }
     this.cameraSetupActive = false
-    // 準備した合図の音が鳴らせない（iPad でホームに出て戻った時など）間は、介助者に「音を戻す」を出す
-    this.soundBlocked = false
-    this.unwatchSound = watchSound((blocked) => {
-      this.soundBlocked = blocked
-      this.rendered = null
-      this.render()
-    })
     this.render()
   }
 
   // ページを離れる・Turbo が画面を外す時。タイマーと送信を片付け、あとから届く返事も使わない
   disconnect() {
-    this.unwatchSound?.()
     this.apply({ type: "stop" })
     this.session = null
     stopSpeech()
   }
 
-  // 「音を戻す」。タップの中で、止まった音を作り直す
-  restoreSound() {
-    restoreSound()
-  }
-
   start() {
-    // 「開始」のタップで、止まっていた合図の音も起こし直す（準備していなければ何もしない）
+    // 「開始」のタップで、止まっていた合図の音も起こし直す（準備していない・鳴らせる時は何もしない）
     restoreSound()
     // 読み上げの声の一覧を読んでおく（キー・タップだけで使う時も、選んだ文を読む）
     prepareSpeech()
@@ -172,8 +159,8 @@ export default class extends Controller {
   }
 
   keydown(event) {
-    // キーも操作に数えられるので、鳴らせない間はキーで音を戻す
-    if (this.soundBlocked) restoreSound()
+    // キーも操作に数えられるので、合図の音が止まっていればキーでも戻す
+    restoreSound()
     const onControl = event.target instanceof Element && event.target.closest(CONTROLS) !== null
     const intent = keyIntent({
       key: event.key,
@@ -342,7 +329,6 @@ export default class extends Controller {
     }
     this.startButtonTarget.hidden = view.screen !== "idle" || this.cameraSetupActive
     this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
-    this.soundLostNoteTarget.hidden = !this.soundBlocked
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
 
     // 待ちの時は、光っている項目を「待ち」の見た目にする（光らせたままにして、どこにいるかは消さない）

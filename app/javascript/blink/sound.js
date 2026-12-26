@@ -6,7 +6,7 @@
 // wakeSound    … 画面に戻った時・読み上げのあとなど、タップの外で止まった音を起こし直す（準備していなければ何もしない）。
 //   iPad の Safari は、ホームに出ると音が interrupted になり、タップの外の resume() では戻らないことがある
 //   （WebKit の既知の不具合 273511・281955・263627・276016）。戻らない時は watchSound に「鳴らせない」を知らせる
-// restoreSound … タップ・キーの処理の中で、止まった音を確かに戻す。準備していなければ何もしない。
+// restoreSound … タップ・キーの処理の中で、止まった音を確かに戻す。準備していない・鳴らせる時は何もしない。
 //   止まっている（running でない）音は、resume() に頼らず作り直す（interrupted のまま固まった音は resume() でも戻らない）
 // watchSound   … 「準備した音が鳴らせない」かどうかを知らせてもらう（画面に「音を戻す」を出すため）。戻り値で止める
 // playSound    … 鳴らす。準備していない・使えない時は何もしない（音が出なくても画面の合図で進められる）
@@ -97,7 +97,7 @@ export function prepareSound() {
 }
 
 export function restoreSound() {
-  if (context) prepareSound()
+  if (context && context.state !== "running") prepareSound()
 }
 
 export function wakeSound() {

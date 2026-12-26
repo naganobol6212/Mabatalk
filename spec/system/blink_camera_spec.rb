@@ -386,6 +386,126 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
   end
 
+  describe "スキャンにカメラを使っている時" do
+    def start_camera
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      tap_camera(t("camera.practice.start_scan"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+    end
+
+    it "「カメラを止める」で、カメラと Worker が本当に止まり、スキャンも止まる。画面が隠れて戻っても再開しない" do
+      start_camera
+      tap_camera(t("camera.stop"))
+
+      expect(page).to have_content(t("camera.off.stopped"))
+      expect_cam("running" => 0, "tracks" => [ "ended" ])
+      expect(results_growing?).to be false
+      expect(page).to have_button(t("start"))
+      expect(page).to have_no_css("[data-highlighted]")
+
+      hide_page
+      show_page
+      sleep 1
+      expect_cam("workers" => 1, "tracks" => [ "ended" ])
+    end
+
+    it "「カメラを再開」で、カメラを取り直してスキャンを始める（結果が届くまでは準備中）" do
+      start_camera
+      tap_camera(t("camera.stop"))
+      tap_camera(t("camera.restart"))
+
+      expect(page).to have_content(t("camera.running"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect_cam("workers" => 2, "running" => 1, "tracks" => %w[ended live])
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
+    end
+
+    it "画面が隠れるとカメラと Worker を止め、戻ると取り直して先頭から。前のカメラの結果は使わない" do
+      start_camera
+      expect(page).to have_css(highlighted(water.key), wait: 10)
+
+      hide_page
+      expect_cam("running" => 0, "tracks" => [ "ended" ])
+      expect(results_growing?).to be false
+
+      show_page
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect_cam("workers" => 2, "running" => 1, "tracks" => %w[ended live])
+      expect(page).to have_css(highlighted(water.key), wait: 10)
+    end
+
+    it "「タップ操作に切り替える」で、カメラを止め、スキャンはキーで続く（閉じた目の結果が来ても進む）" do
+      start_camera
+      set_eyes(CLOSED)
+      tap_camera(t("camera.switch_to_tap"))
+
+      expect(page).to have_content(t("camera.off.tap"))
+      expect_cam("running" => 0, "tracks" => [ "ended" ])
+      expect(page).to have_css(highlighted(water.key), wait: 10)
+      press
+      expect(page).to have_content(t("confirm_question_html", name: "みず"))
+    end
+
+    it "スキャンの「停止」でも、カメラ・Worker・画面のスリープ止めを放し、カメラの欄は止まったことを出す" do
+      start_camera
+      expect_cam("locks" => 1)
+      page.scroll_to(find_button(t("stop")), align: :center)
+      click_button t("stop")
+
+      expect(page).to have_button(t("start"))
+      expect(page).to have_content(t("camera.off.stopped"))
+      expect(page).to have_no_content(t("camera.running"))
+      expect_cam("running" => 0, "tracks" => [ "ended" ], "released" => 1)
+      expect(results_growing?).to be false
+    end
+
+    def expect_paused_after_camera_lost
+      expect(page).to have_content(t("camera.off.lost"), wait: 5)
+      expect(page).to have_content(t("camera_lost"))
+      expect(page).to have_content(t("paused"))
+      expect(page).to have_no_css("[data-highlighted]")
+      expect(page.evaluate_script("fakeCam.tones.filter((f) => f === 440).length")).to eq(2)
+      sleep 2
+      expect(page).to have_no_css("[data-highlighted]")
+    end
+
+    it "スキャン中にカメラが途中で止まると、キーの時計で進めず休止にし、音と文で介助者に知らせる。タップ・キーで再開できる" do
+      start_camera
+      set_eyes(CLOSED)
+      page.execute_script("for (const track of fakeCam.tracks) { track.stop(); track.dispatchEvent(new Event('ended')) }")
+
+      expect_paused_after_camera_lost
+      expect_cam("running" => 0, "released" => 1)
+      press
+      expect(page).to have_css(highlighted(tea.key), wait: 5)
+      expect(page).to have_no_content(t("camera_lost"))
+      # 再開の押下のすぐあとは、キーの受け付けを少し止めている（refractoryMs）
+      sleep 0.5
+      press
+      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+    end
+
+    it "スキャン中に Worker が落ちても休止にして知らせる。「カメラを再開」で取り直し、長いまばたきで再開できる" do
+      start_camera
+      page.execute_script("fakeCam.workers.at(-1).dispatchEvent(new Event('error'))")
+
+      expect_paused_after_camera_lost
+      expect_cam("running" => 0, "tracks" => [ "ended" ])
+      tap_camera(t("camera.restart"))
+      expect(page).to have_content(t("camera.running"))
+      expect_cam("workers" => 2, "running" => 1)
+      expect(page).to have_no_content(t("camera_lost"))
+      expect(page).to have_content(t("paused"))
+      # 結果が届き始める（「カメラの準備をしています」が消える）のを待ってから閉じる
+      expect(page).to have_no_css("[data-scan-target='waitReason'][data-reason='camera']:not([hidden])", wait: 10)
+      long_blink_on("[data-screens='paused']:not([hidden])")
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+    end
+  end
+
   # iPad の Safari の音（Web Audio）の動きを真似る。
   #   ・タップ・キーの処理の中（ユーザーの操作）で作った・起こした音だけが鳴る（running）
   #   ・ホームに出ると interrupted になり、戻っても、操作の外の resume() では戻らない（WebKit の既知の不具合 273511・281955 など）
@@ -514,125 +634,5 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     button = find_button(label)
     page.scroll_to(button, align: :center)
     button.click
-  end
-
-  describe "スキャンにカメラを使っている時" do
-    def start_camera
-      open_camera_scan
-      sound_check
-      calibrate_eyes
-      tap_camera(t("camera.practice.start_scan"))
-      expect(page).to have_css(highlighted(tea.key), wait: 10)
-    end
-
-    it "「カメラを止める」で、カメラと Worker が本当に止まり、スキャンも止まる。画面が隠れて戻っても再開しない" do
-      start_camera
-      tap_camera(t("camera.stop"))
-
-      expect(page).to have_content(t("camera.off.stopped"))
-      expect_cam("running" => 0, "tracks" => [ "ended" ])
-      expect(results_growing?).to be false
-      expect(page).to have_button(t("start"))
-      expect(page).to have_no_css("[data-highlighted]")
-
-      hide_page
-      show_page
-      sleep 1
-      expect_cam("workers" => 1, "tracks" => [ "ended" ])
-    end
-
-    it "「カメラを再開」で、カメラを取り直してスキャンを始める（結果が届くまでは準備中）" do
-      start_camera
-      tap_camera(t("camera.stop"))
-      tap_camera(t("camera.restart"))
-
-      expect(page).to have_content(t("camera.running"))
-      expect(page).to have_css(highlighted(tea.key), wait: 10)
-      expect_cam("workers" => 2, "running" => 1, "tracks" => %w[ended live])
-      long_blink_on(highlighted(water.key))
-      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
-    end
-
-    it "画面が隠れるとカメラと Worker を止め、戻ると取り直して先頭から。前のカメラの結果は使わない" do
-      start_camera
-      expect(page).to have_css(highlighted(water.key), wait: 10)
-
-      hide_page
-      expect_cam("running" => 0, "tracks" => [ "ended" ])
-      expect(results_growing?).to be false
-
-      show_page
-      expect(page).to have_css(highlighted(tea.key), wait: 10)
-      expect_cam("workers" => 2, "running" => 1, "tracks" => %w[ended live])
-      expect(page).to have_css(highlighted(water.key), wait: 10)
-    end
-
-    it "「タップ操作に切り替える」で、カメラを止め、スキャンはキーで続く（閉じた目の結果が来ても進む）" do
-      start_camera
-      set_eyes(CLOSED)
-      tap_camera(t("camera.switch_to_tap"))
-
-      expect(page).to have_content(t("camera.off.tap"))
-      expect_cam("running" => 0, "tracks" => [ "ended" ])
-      expect(page).to have_css(highlighted(water.key), wait: 10)
-      press
-      expect(page).to have_content(t("confirm_question_html", name: "みず"))
-    end
-
-    it "スキャンの「停止」でも、カメラ・Worker・画面のスリープ止めを放し、カメラの欄は止まったことを出す" do
-      start_camera
-      expect_cam("locks" => 1)
-      page.scroll_to(find_button(t("stop")), align: :center)
-      click_button t("stop")
-
-      expect(page).to have_button(t("start"))
-      expect(page).to have_content(t("camera.off.stopped"))
-      expect(page).to have_no_content(t("camera.running"))
-      expect_cam("running" => 0, "tracks" => [ "ended" ], "released" => 1)
-      expect(results_growing?).to be false
-    end
-
-    def expect_paused_after_camera_lost
-      expect(page).to have_content(t("camera.off.lost"), wait: 5)
-      expect(page).to have_content(t("camera_lost"))
-      expect(page).to have_content(t("paused"))
-      expect(page).to have_no_css("[data-highlighted]")
-      expect(page.evaluate_script("fakeCam.tones.filter((f) => f === 440).length")).to eq(2)
-      sleep 2
-      expect(page).to have_no_css("[data-highlighted]")
-    end
-
-    it "スキャン中にカメラが途中で止まると、キーの時計で進めず休止にし、音と文で介助者に知らせる。タップ・キーで再開できる" do
-      start_camera
-      set_eyes(CLOSED)
-      page.execute_script("for (const track of fakeCam.tracks) { track.stop(); track.dispatchEvent(new Event('ended')) }")
-
-      expect_paused_after_camera_lost
-      expect_cam("running" => 0, "released" => 1)
-      press
-      expect(page).to have_css(highlighted(tea.key), wait: 5)
-      expect(page).to have_no_content(t("camera_lost"))
-      # 再開の押下のすぐあとは、キーの受け付けを少し止めている（refractoryMs）
-      sleep 0.5
-      press
-      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
-    end
-
-    it "スキャン中に Worker が落ちても休止にして知らせる。「カメラを再開」で取り直し、長いまばたきで再開できる" do
-      start_camera
-      page.execute_script("fakeCam.workers.at(-1).dispatchEvent(new Event('error'))")
-
-      expect_paused_after_camera_lost
-      expect_cam("running" => 0, "tracks" => [ "ended" ])
-      tap_camera(t("camera.restart"))
-      expect(page).to have_content(t("camera.running"))
-      expect_cam("workers" => 2, "running" => 1)
-      expect(page).to have_no_content(t("camera_lost"))
-      expect(page).to have_content(t("paused"))
-      # 結果が届き始める（「カメラの準備をしています」が消える）のを待ってから閉じる
-      expect(page).to have_no_css("[data-scan-target='waitReason'][data-reason='camera']:not([hidden])", wait: 10)
-      long_blink_on("[data-screens='paused']:not([hidden])")
-      expect(page).to have_css(highlighted(tea.key), wait: 10)
-    end
   end
 end
