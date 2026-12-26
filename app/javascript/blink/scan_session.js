@@ -15,7 +15,13 @@
 //   { type: "sendResult", now, attempt, outcome }  送信の返事（outcome は sendOutcome の戻り）
 //   { type: "retry" }                           介助者の「もう一度送る」
 //   { type: "camera", status }                  カメラの状態。off（使っていない＝キー・タップだけ）/
-//                                               starting（準備中）/ running（結果が届き始めた）。どの phase でも受け取る
+//                                               starting（準備中）/ running（結果が届き始めた）。どの phase でも受け取る。
+//                                               starting・running を受け取ると cameraLost を消す
+//   { type: "cameraLost" }                      カメラでスキャン中に、カメラ・Worker が途中で止まった（介助者が止めたのではない）。
+//                                               キーの時計で黙って進めないよう、スキャン中なら休止にする。送信中・完了表示・
+//                                               確認できません・隠れている間なら覚えておき、次にスキャンへ戻る時に休止で始める。
+//                                               休止から戻る（タップ・キー、またはカメラを取り直したあとの長いまばたき）か、
+//                                               介助者が停止するまで cameraLost（scanView にも出す）を持つ
 //
 // effects:
 //   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
@@ -39,7 +45,7 @@
 //   キー・タップだけの時（camera が off）は出さない。
 
 import { DEFAULTS, FIXED } from "./config.js"
-import { highlightedKey, startScan, stepScan } from "./scan_sequencer.js"
+import { highlightedKey, pauseScan, startScan, stepScan } from "./scan_sequencer.js"
 
 const isPositive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
 const isCount = (value) => Number.isInteger(value) && value > 0
@@ -102,6 +108,7 @@ export function createScanSession({ items, settings, newSubmissionId }) {
       doneUntil: null,
       haltReason: null,
       camera: "off",
+      cameraLost: false,
       ...NO_EYE
     }
   }
@@ -121,7 +128,8 @@ export function scanView(state) {
     failures: state.failures,
     eyePhase: running ? state.eyePhase : null,
     generation: running ? state.scan.generation : null,
-    wait: running ? waitReason(state) : null
+    wait: running ? waitReason(state) : null,
+    cameraLost: state.cameraLost
   }
 }
 
@@ -136,6 +144,7 @@ function waitReason(state) {
 
 export function stepScanSession(state, input) {
   if (input.type === "camera") return onCamera(state, input)
+  if (input.type === "cameraLost") return onCameraLost(state)
   const handler = handlers[input.type]?.[state.phase]
   return handler ? handler(state, input) : { state, effects: [] }
 }
@@ -143,7 +152,15 @@ export function stepScanSession(state, input) {
 // カメラの状態が変わったら、止まっていた時間を数え直す（始まったばかりのカメラで「顔が見えません」を出さない）
 function onCamera(state, { status }) {
   if (!CAMERA_STATUSES.includes(status)) return { state, effects: [] }
-  return { state: { ...state, camera: status, stoppedSince: null }, effects: [] }
+  const cameraLost = status === "off" ? state.cameraLost : false
+  return { state: { ...state, camera: status, cameraLost, stoppedSince: null }, effects: [] }
+}
+
+// 止まっている時（idle）・介助者を呼ぶ時（halted）は何もしない（次の「開始」はふつうにスキャンする）
+function onCameraLost(state) {
+  if (state.phase === "idle" || state.phase === "halted") return { state, effects: [] }
+  if (state.phase !== "running") return { state: { ...state, cameraLost: true }, effects: [] }
+  return { state: { ...state, ...NO_EYE, cameraLost: true, scan: pauseScan(state.scan) }, effects: [RESET_INPUT] }
 }
 
 // 入力源から受け取った目の様子を覚える。時計が止まった時刻は、止まっているあいだ持ち続ける
@@ -155,9 +172,11 @@ function watchEye(state, { now, phase, stalled = false }) {
 const RESET_INPUT = { type: "resetInput" }
 const CANCEL_SEND = { type: "cancelSend" }
 
-// スキャンを先頭からやり直す（前の候補・確認の途中・入力源の状態を持ち越さない）
+// スキャンを先頭からやり直す（前の候補・確認の途中・入力源の状態を持ち越さない）。
+// カメラが途中で止まったあとなら、休止で始める（キーの時計で黙って進めない）
 function restart(state) {
-  const scan = startScan(state.items, state.settings).state
+  const started = startScan(state.items, state.settings).state
+  const scan = state.cameraLost ? pauseScan(started) : started
   return {
     state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null },
     effects: [RESET_INPUT]
@@ -166,7 +185,10 @@ function restart(state) {
 
 function toIdle(state) {
   return {
-    state: { ...state, phase: "idle", scan: null, pending: null, done: null, doneUntil: null, failures: 0, attempt: state.attempt + 1 },
+    state: {
+      ...state, phase: "idle", scan: null, pending: null, done: null, doneUntil: null, failures: 0, attempt: state.attempt + 1,
+      cameraLost: false
+    },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
 }
@@ -174,7 +196,7 @@ function toIdle(state) {
 // 届いたか分からない送信を残したまま止める。failures: これまでに「届いたか分からない」で終わった回数
 function toIdleKeepingPending(state, failures) {
   return {
-    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1 },
+    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1, cameraLost: false },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
 }
@@ -201,7 +223,9 @@ function onSwitchWhileRunning(state, input) {
   apply({ type: "tick", now, eyePhase: phase })
 
   const confirmed = outputs.find((output) => output.type === "confirmed")
-  if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan }, effects: [] }
+  // 休止から戻ったら、カメラが止まったことの知らせは消す
+  const cameraLost = state.cameraLost && scan.mode === "paused"
+  if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan, cameraLost }, effects: [] }
   return send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
 }
 

@@ -25,7 +25,15 @@ import { playSound } from "../blink/sound.js"
 //   受け取る camera-switch:frame { frame }
 //       推論の結果 1 つ（blink_switch の frame。撮る時に、下の札を付けておく）。now は受け取った時の performance.now()（tick と同じ時計）
 //   受け取る camera-switch:start / camera-switch:stop
-//       練習を終えた時・カメラを再開した時にスキャンを始める / カメラの準備を始めた時・介助者がカメラを止めた時にスキャンを止める
+//       練習を終えた時・カメラを再開した時・タップ操作に切り替えた時にスキャンを始める /
+//       カメラの準備を始めた時・介助者がカメラを止めた時にスキャンを止める
+//   受け取る camera-switch:setup { active }
+//       カメラの準備（音の確認〜練習）の間は true。そのあいだは「タップ・キーで開始」を出さない（取り違えて押さないように）
+//   受け取る camera-switch:lost
+//       カメラでスキャン中に、カメラ・Worker が途中で止まった。休止にし（scan_session の cameraLost）、介助者を呼ぶ音を鳴らす。
+//       このあとに status off が届き、時計の持ち主はキーに戻る（休止中なので、タップ・キーで再開するまで進まない）
+//   知らせる scan:stopped
+//       介助者がスキャンの「停止」を押した。カメラも止めてもらう（カメラ・Worker・画面のスリープ止めを残さない）
 //   知らせる scan:tag { generation, highlightedKey }
 //       撮る時にフレームへ付ける札（blink_source の tag）。カメラ中だけ、変わるたびに、状態を進めた直後に同期で知らせる。
 //       reset で入力の回が進むと札が変わるので、知らせ直す（古い札の結果は捨てられる）。カメラの状態を受け取った時も知らせ直す
@@ -40,7 +48,7 @@ const IDLE_VIEW = {
 export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
-    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason"
+    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "cameraLostNote"
   ]
   static values = { url: String, settings: Object }
   static classes = ["highlight", "waiting"]
@@ -48,6 +56,7 @@ export default class extends Controller {
   connect() {
     this.session = null
     this.camera = { status: "off", calibration: null }
+    this.cameraSetupActive = false
     this.render()
   }
 
@@ -67,12 +76,27 @@ export default class extends Controller {
 
   stop() {
     this.apply({ type: "stop" })
+    this.dispatch("stopped")
     this.startButtonTarget.focus()
   }
 
   // カメラの側から止める時（camera-switch:stop）。介助者はカメラの画面を操作しているので、フォーカスは動かさない
   cameraStopped() {
     this.apply({ type: "stop" })
+  }
+
+  // カメラの準備（音の確認〜練習）に入った・出た（camera-switch:setup）
+  cameraSetup({ detail }) {
+    this.cameraSetupActive = Boolean(detail?.active)
+    this.rendered = null
+    this.render()
+  }
+
+  // カメラでスキャン中に、カメラ・Worker が途中で止まった（camera-switch:lost）
+  cameraLost() {
+    if (!this.session || ["idle", "halted"].includes(this.view.screen)) return
+    playSound("alert")
+    this.apply({ type: "cameraLost" })
   }
 
   retry() {
@@ -260,7 +284,8 @@ export default class extends Controller {
     this.rendered = signature
 
     for (const panel of this.panelTargets) panel.hidden = !panel.dataset.screens.split(" ").includes(view.screen)
-    this.startButtonTarget.hidden = view.screen !== "idle"
+    this.startButtonTarget.hidden = view.screen !== "idle" || this.cameraSetupActive
+    this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
 
     // 待ちの時は、光っている項目を「待ち」の見た目にする（光らせたままにして、どこにいるかは消さない）

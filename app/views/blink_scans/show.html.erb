@@ -28,10 +28,12 @@
            data-scan-url-value="<%= message_logs_path %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
-           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped">
+           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped camera-switch:setup@document->scan#cameraSetup camera-switch:lost@document->scan#cameraLost">
 
+                <%# カメラを使わずに始めるボタン。まばたきで選ぶ時の「音を確かめて開始」と取り違えないよう、目立たない見た目にする。
+            カメラの準備から練習が終わるまでは出さない（scan_controller の cameraSetup） %>
         <div class="flex gap-4">
-          <button type="button" class="btn btn-lg btn-primary text-xl" data-scan-target="startButton" data-action="scan#start">
+          <button type="button" class="btn btn-lg btn-outline text-xl" data-scan-target="startButton" data-action="scan#start">
             <%= t(".start") %>
           </button>
           <button type="button" class="btn btn-lg text-xl" data-scan-target="stopButton" data-action="scan#stop" hidden>
@@ -51,7 +53,7 @@
                  data-camera-switch-wasm-base-value="/mediapipe/tasks-vision/1.2.3/wasm"
                  data-camera-switch-model-url-value="/mediapipe/models/face_landmarker-float16-1.task"
                  data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
-                 data-action="scan:tag@document->camera-switch#tagged visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
+                 data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
           <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
           <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
 
@@ -142,11 +144,11 @@
             <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#stopCamera"><%= t(".camera.stop") %></button>
           </div>
 
-          <%# カメラの準備から使っている間まで、介助者はいつでもタップ操作に切り替えられる（カメラは止まる） %>
-          <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="panel" data-steps="loading previous calibrate practice running" data-action="camera-switch#switchToTap" hidden><%= t(".camera.switch_to_tap") %></button>
+          <%# 音の確認から使っている間まで、介助者はいつでもタップ操作に切り替えられる（カメラは止まり、タップ・キーのスキャンが始まる） %>
+          <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="panel" data-steps="sound loading previous calibrate practice running" data-action="camera-switch#switchToTap" hidden><%= t(".camera.switch_to_tap") %></button>
 
           <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="off" hidden>
-            <% %w[stopped tap unsupported denied nocamera loadFailed ended].each do |reason| %>
+            <% %w[stopped tap unsupported denied nocamera loadFailed ended lost].each do |reason| %>
               <p class="text-xl text-stone-800" role="status" data-camera-switch-target="offReason" data-reason="<%= reason %>" hidden><%= t(".camera.off.#{reason.underscore}") %></p>
             <% end %>
             <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="restartButton" data-action="camera-switch#restart"><%= t(".camera.restart") %></button>
@@ -198,6 +200,9 @@
             </div>
           </div>
 
+          <%# カメラが途中で止まって休止した時だけ、休止の表示の上に出す（介助者向け） %>
+          <p class="w-full rounded-2xl border-4 border-amber-500 bg-amber-50 p-6 text-2xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28"
+             role="alert" data-scan-target="cameraLostNote" hidden><%= t(".camera_lost") %></p>
           <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="paused" hidden>
             <%= t(".paused") %>
           </p>

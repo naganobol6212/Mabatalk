@@ -14,15 +14,19 @@ import { playSound, prepareSound, wakeSound } from "../blink/sound.js"
 // step（画面に出す段階）:
 //   ready 「音を確かめて開始」を押す前 / sound 音が聞こえたかを聞く / loading カメラと推論の準備中 /
 //   previous 前回の調整を使うかを聞く / calibrate 調整 / practice 練習 / running スキャンにカメラを使っている /
-//   off カメラを使っていない（offReason: stopped 介助者が止めた / tap タップ操作に切り替えた /
-//       unsupported 端末が対応していない / denied 許可されない / nocamera カメラが無い・使えない /
-//       loadFailed 読み込みに失敗した / ended カメラが途中で止まった）
+//   off カメラを使っていない（offReason: stopped 介助者が止めた（カメラの「カメラを止める」・スキャンの「停止」）/
+//       tap タップ操作に切り替えた / unsupported 端末が対応していない / denied 許可されない / nocamera カメラが無い・使えない /
+//       loadFailed 読み込みに失敗した / ended カメラが途中で止まった /
+//       lost スキャンにカメラを使っている間に、カメラ・Worker が止まった・取り直せなかった（スキャンは休止にしてもらう））
 //
 // scan_controller とは直接呼び合わず、document まで届くイベントでやりとりする:
 //   知らせる camera-switch:status { status, calibration }  starting / running / off（scan_session の CAMERA_STATUSES）
 //   知らせる camera-switch:frame { frame }                 スキャン中の推論の結果 1 つ（撮る時に札を付けたもの）
 //   知らせる camera-switch:start / camera-switch:stop       スキャンを始める / 止める
+//   知らせる camera-switch:setup { active }                 準備（音の確認〜練習）に入った・出た。その間は「タップ・キーで開始」を出さない
+//   知らせる camera-switch:lost                             スキャンに使っている間に止まった（status off の前に知らせる）
 //   受け取る scan:tag { generation, highlightedKey }        撮る時にフレームへ付ける札
+//   受け取る scan:stopped                                   介助者がスキャンの「停止」を押した。スキャンに使っていればカメラも止める
 //
 // 停止はすべての段階に当てはめる: 画面が隠れる・ページを離れる・Stimulus の disconnect・カメラが途中で止まる・
 // Worker のエラー・介助者の「カメラを止める」「タップ操作に切り替える」。カメラの全 track・Worker・時計・Wake Lock を片付ける。
@@ -32,6 +36,8 @@ import { playSound, prepareSound, wakeSound } from "../blink/sound.js"
 //
 // 映像・スコアは外へ送らない・残さない。端末に残すのは調整値（localStorage の CALIBRATION.storageKey）だけ。
 const ACTIVE_STEPS = ["loading", "previous", "calibrate", "practice", "running"]
+const SETUP_STEPS = ["sound", "loading", "previous", "calibrate", "practice"]
+const LOST_REASONS = ["ended", "loadFailed"]
 const DENIED_ERRORS = ["NotAllowedError", "SecurityError"]
 const NO_CAMERA_ERRORS = ["NotFoundError", "OverconstrainedError", "NotReadableError", "AbortError"]
 const TICK_MS = 50
@@ -123,9 +129,16 @@ export default class extends Controller {
     this.goOff("stopped")
   }
 
-  // カメラを止めて、スキャンはキー・タップで続ける（時計の持ち主がキーに入れ替わる）
+  // カメラを止めて、スキャンはキー・タップで続ける（時計の持ち主がキーに入れ替わる）。
+  // 準備の途中（スキャンが止まっている）なら、タップ・キーのスキャンをそのまま始める（スキャン中なら start は何もしない）
   switchToTap() {
     this.goOff("tap")
+    this.dispatch("start")
+  }
+
+  // スキャンの「停止」（scan:stopped）。スキャンに使っている時だけ、カメラも止める
+  scanStopped() {
+    if (this.step === "running") this.goOff("stopped")
   }
 
   // 「カメラを再開」「もう一度試す」。調整済みならスキャンへ、まだなら準備から
@@ -444,7 +457,12 @@ export default class extends Controller {
 
   // ---- 止める ----
 
+  // スキャンに使っている間に止まったら、先にスキャンを休止にしてもらってから止める（キーの時計で黙って進めない）
   fail(reason) {
+    if (this.step === "running" && LOST_REASONS.includes(reason)) {
+      this.dispatch("lost")
+      return this.goOff("lost")
+    }
     this.goOff(reason)
   }
 
@@ -492,6 +510,11 @@ export default class extends Controller {
   show(step, offReason = null) {
     this.step = step
     this.offReason = offReason
+    const setup = SETUP_STEPS.includes(step)
+    if (setup !== this.setupNotified) {
+      this.setupNotified = setup
+      this.dispatch("setup", { detail: { active: setup } })
+    }
     this.render()
   }
 
