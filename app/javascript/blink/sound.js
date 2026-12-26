@@ -8,6 +8,7 @@
 //   pon    … 保持時間に届いた（長いまばたきを受け付けた）。本人向けの「届いた」の合図はこれ 1 つ
 //   cue    … 調整の区切り（「目を開けて」「目を閉じて」の始め）
 //   finish … 調整の終わり（短く 2 回）
+//   alert  … カメラでスキャン中に、カメラ・読み取りが途中で止まって休止した（介助者を呼ぶ。低い音を長めに 2 回）
 //
 // 読み上げ:
 // prepareSpeech … 声の一覧を読み、遅れて届いた時も選び直す（voiceschanged）。何度呼んでもよい
@@ -23,7 +24,8 @@
 const SOUNDS = {
   pon: [{ frequency: 880, at: 0, ms: 160 }],
   cue: [{ frequency: 660, at: 0, ms: 120 }],
-  finish: [{ frequency: 660, at: 0, ms: 100 }, { frequency: 660, at: 0.18, ms: 100 }]
+  finish: [{ frequency: 660, at: 0, ms: 100 }, { frequency: 660, at: 0.18, ms: 100 }],
+  alert: [{ frequency: 440, at: 0, ms: 300 }, { frequency: 440, at: 0.45, ms: 300 }]
 }
 const VOLUME = 0.35
 
