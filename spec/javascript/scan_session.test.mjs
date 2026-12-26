@@ -19,8 +19,8 @@ const ITEMS = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "pause", kind: "
 const TICK_MS = 50
 const SAVED = { kind: "saved", name: "おちゃ", savedToHistory: true }
 
-function driver({ items = ITEMS, overrides = {} } = {}) {
-  const settings = timingSettings(overrides)
+function driver({ items = ITEMS, overrides = {}, voice = false } = {}) {
+  const settings = { ...timingSettings(overrides), voice }
   let ids = 0
   const created = createScanSession({ items, settings, newSubmissionId: () => `id-${++ids}` })
   assert.equal(created.ok, true)
@@ -41,7 +41,9 @@ function driver({ items = ITEMS, overrides = {} } = {}) {
     get highlighted() { return d.view.highlightedKey },
     get sends() { return effects.filter((effect) => effect.type === "send") },
     get announces() { return effects.filter((effect) => effect.type === "announce") },
-    start() { return apply({ type: "start" }) },
+    start(options = {}) { return apply({ type: "start", ...options }) },
+    voiceStarted(id, maxMs) { return apply({ type: "voiceStarted", id, maxMs }) },
+    voiceEnded(id) { return apply({ type: "voiceEnded", id }) },
     stop() { return apply({ type: "stop" }) },
     suspend() { return apply({ type: "suspend" }) },
     resume() { return apply({ type: "resume" }) },
@@ -252,22 +254,59 @@ test("ゲストの記録（履歴に残らない）も完了表示になり、�
   assert.deepEqual(d.view.done, { name: "おちゃ", savedToHistory: false })
 })
 
-test("「はい」で決まった時に、選んだ定型文を読み上げる合図（announce）を 1 回だけ出す。送信より前に出す", () => {
-  const d = driver()
-  sending(d)
-  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b" }])
-  const kinds = d.effects.map((effect) => effect.type).filter((type) => type === "announce" || type === "send")
-  assert.deepEqual(kinds, ["announce", "send"])
-})
-
-test("読み上げの合図は記録の成否と関係ない。送り直し・完了・「確認できません」では出し直さない", () => {
+test("記録できた返事が 2 秒以内に届いたら、その時に「伝えました」の合図（announce saved）を 1 回だけ出す。決めた時にはまだ出さない", () => {
   const d = driver()
   const yesAt = sending(d)
-  d.result(yesAt + 10000, { kind: "unknown" })
+  assert.deepEqual(d.announces, [])
+  d.run(yesAt + 50, yesAt + 1500)
+  assert.deepEqual(d.announces, [])
+  d.result(yesAt + 1600, SAVED)
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "saved" }])
+  d.run(yesAt + 1650, yesAt + 9000)
+  assert.equal(d.announces.length, 1)
+})
+
+test("返事が 2 秒たっても届かなければ「伝えています」の合図（announce unsure）を出す。あとで記録できても、もう出さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.run(yesAt + 50, yesAt + 1950)
+  assert.deepEqual(d.announces, [])
+  d.tick(yesAt + 2000)
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+  d.run(yesAt + 2050, yesAt + 3000)
+  d.result(yesAt + 3100, SAVED)
+  assert.equal(d.screen, "done")
+  assert.equal(d.announces.length, 1)
+})
+
+test("2 秒より前に「届いたか分からない」・介助者を呼ぶ返事が来たら、その時に「伝えています」を出す。送り直して記録できても出し直さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.result(yesAt + 500, { kind: "unknown" })
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
   d.retry()
   d.result(yesAt + 20000, SAVED)
   d.run(yesAt + 20050, yesAt + 30000)
   assert.equal(d.announces.length, 1)
+
+  const halted = driver()
+  const haltYes = sending(halted)
+  halted.result(haltYes + 300, { kind: "halt", reason: "conflict" })
+  assert.deepEqual(halted.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+})
+
+test("送信中に停止・画面が隠れた時は、どちらの合図も出さない（声は止める）", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.stop()
+  d.run(yesAt + 50, yesAt + 5000)
+  assert.deepEqual(d.announces, [])
+
+  const hidden = driver()
+  const hiddenYes = sending(hidden)
+  hidden.suspend()
+  hidden.run(hiddenYes + 50, hiddenYes + 5000)
+  assert.deepEqual(hidden.announces, [])
 })
 
 test("「いいえ」で取り消した時・確認の時間切れでは、読み上げの合図を出さない", () => {
@@ -1083,4 +1122,66 @@ test("カメラが止まった: 止まっている時（idle）に届いても�
   d.start()
   assert.equal(d.screen, "scanning")
   assert.equal(d.view.cameraLost, false)
+})
+
+// ---- 声（settings.voice）。待ち（voiceHold）を画面側へ見せ、読み始め・読み終わりを受け取る ----
+test("声: スキャン中は今の待ち（voiceHold）を見せる。項目なら光っている key、確認なら選んだ key、始めの説明なら key なし", () => {
+  const d = driver({ voice: true })
+  assert.equal(d.view.voiceHold, null)
+  d.start({ intro: true })
+  assert.equal(d.highlighted, null)
+  assert.deepEqual({ ...d.view.voiceHold, id: 0 }, { id: 0, reason: "intro", key: null })
+  d.voiceEnded(d.view.voiceHold.id)
+  d.tick(0)
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.view.voiceHold.reason, "item")
+  assert.equal(d.view.voiceHold.key, "a")
+  d.voiceEnded(d.view.voiceHold.id)
+  d.run(50, 3000)
+  d.press(3100)
+  assert.equal(d.screen, "confirming")
+  assert.equal(d.view.voiceHold.reason, "confirm")
+  assert.equal(d.view.voiceHold.key, "b")
+})
+
+test("声: 読み終わるまで次の項目へ進まず、上限（maxMs）を過ぎたら進む。読み終わりを返せば、すぐ次へ進める", () => {
+  const d = driver({ voice: true })
+  d.start()
+  d.voiceStarted(d.view.voiceHold.id, 5000)
+  d.run(0, 4950)
+  assert.equal(d.highlighted, "a")
+  d.run(5000, 5050)
+  assert.equal(d.highlighted, "b")
+  d.voiceStarted(d.view.voiceHold.id, 8000)
+  d.run(5100, 7500)
+  assert.equal(d.highlighted, "b")
+  d.voiceEnded(d.view.voiceHold.id)
+  d.tick(7550)
+  assert.equal(d.highlighted, "c")
+})
+
+test("声: 開始（start）に intro を付けた時だけ、始めの説明を読んでから光らせる。画面が隠れて戻った時・完了のあとは付けない", () => {
+  const d = driver({ voice: true })
+  d.start({ intro: true })
+  assert.equal(d.view.voiceHold.reason, "intro")
+  d.suspend()
+  d.resume()
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.view.voiceHold.reason, "item")
+})
+
+test("声: 止めている・送信中・完了表示のあいだは、待ちを見せない", () => {
+  const d = driver({ voice: true })
+  const yesAt = (() => {
+    d.start()
+    for (let t = 0; d.highlighted !== "b"; t += TICK_MS) {
+      if (d.view.voiceHold) d.voiceEnded(d.view.voiceHold.id)
+      d.tick(t)
+      if (t > 20000) throw new Error("b が光らない")
+    }
+    return 0
+  })()
+  assert.equal(yesAt, 0)
+  d.stop()
+  assert.equal(d.view.voiceHold, null)
 })

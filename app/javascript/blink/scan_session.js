@@ -7,7 +7,9 @@
 //   unknown 届いたか確認できない / halted 介助者を呼ぶ（読み込み直すまで動かない）
 //
 // 入力:
-//   { type: "start" } / { type: "stop" }        介助者の「開始」「停止」
+//   { type: "start", intro? } / { type: "stop" }  介助者の「開始」「停止」。intro: 始めの説明を読んでから光らせる（settings.voice の時だけ効く）
+//   { type: "voiceStarted", id, maxMs } / { type: "voiceEnded", id }  声の待ち（scanView の voiceHold）を読み始めた・読み終わった
+//                                               （scan_sequencer へそのまま渡す。スキャン中だけ）
 //   { type: "suspend" } / { type: "resume" }    画面が隠れた / 戻った
 //   { type: "switch", now, phase, events, stalled? }  入力源の結果（キー・タップだけの時は key_switch、
 //                                               カメラ中は blink_source）。events の select を決定として使い、phase で時計を進める。
@@ -24,8 +26,12 @@
 //                                               介助者が停止するまで cameraLost（scanView にも出す）を持つ
 //
 // effects:
-//   { type: "announce", flowItemKey }  選んだ定型文を読み上げる。「はい」で決まった時に 1 回だけ、送信より前に出す
-//                                      （記録の成否とは別。送り直しでは出さない）
+//   { type: "announce", flowItemKey, outcome }  決まった定型文を読み上げる。同じ決定で 1 回だけ出す（送り直しでも出し直さない）。
+//                                      outcome: saved … 記録できたと分かった（「〇〇を伝えました」）
+//                                               unsure … 「はい」から FIXED.announceWaitMs たっても返事が無い・届いたか分からない・
+//                                                        介助者を呼ぶ（「〇〇と伝えています。介助者の方は、画面を見てください」。
+//                                                        光っただけの名前と、本人が伝えた文を、そばの人が取り違えないように必ず読む）
+//                                      停止・画面が隠れた時は出さない
 //   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
 //   { type: "cancelSend" }   送信中の通信を打ち切る
 //   { type: "resetInput" }   入力源を最初の状態に戻す（前の押下・閉眼を持ち越さない）
@@ -111,6 +117,7 @@ export function createScanSession({ items, settings, newSubmissionId }) {
       haltReason: null,
       camera: "off",
       cameraLost: false,
+      announcement: null,
       ...NO_EYE
     }
   }
@@ -131,8 +138,16 @@ export function scanView(state) {
     eyePhase: running ? state.eyePhase : null,
     generation: running ? state.scan.generation : null,
     wait: running ? waitReason(state) : null,
-    cameraLost: state.cameraLost
+    cameraLost: state.cameraLost,
+    voiceHold: running ? voiceHold(state.scan) : null
   }
+}
+
+// 声の待ち。key は読む名前の持ち主（item は光っている項目・confirm は選んだ定型文・intro はなし）
+function voiceHold(scan) {
+  if (!scan.hold) return null
+  const key = scan.hold.reason === "item" ? highlightedKey(scan) : scan.hold.reason === "confirm" ? scan.pendingKey : null
+  return { id: scan.hold.id, reason: scan.hold.reason, key }
 }
 
 function waitReason(state) {
@@ -176,11 +191,11 @@ const CANCEL_SEND = { type: "cancelSend" }
 
 // スキャンを先頭からやり直す（前の候補・確認の途中・入力源の状態を持ち越さない）。
 // カメラが途中で止まったあとなら、休止で始める（キーの時計で黙って進めない）
-function restart(state) {
-  const started = startScan(state.items, state.settings).state
+function restart(state, intro = false) {
+  const started = startScan(state.items, state.settings, { intro }).state
   const scan = state.cameraLost ? pauseScan(started) : started
   return {
-    state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null },
+    state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null, announcement: null },
     effects: [RESET_INPUT]
   }
 }
@@ -189,7 +204,7 @@ function toIdle(state) {
   return {
     state: {
       ...state, phase: "idle", scan: null, pending: null, done: null, doneUntil: null, failures: 0, attempt: state.attempt + 1,
-      cameraLost: false
+      cameraLost: false, announcement: null
     },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
@@ -198,7 +213,7 @@ function toIdle(state) {
 // 届いたか分からない送信を残したまま止める。failures: これまでに「届いたか分からない」で終わった回数
 function toIdleKeepingPending(state, failures) {
   return {
-    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1, cameraLost: false },
+    state: { ...state, phase: "idle", scan: null, failures, attempt: state.attempt + 1, cameraLost: false, announcement: null },
     effects: [CANCEL_SEND, RESET_INPUT]
   }
 }
@@ -229,24 +244,49 @@ function onSwitchWhileRunning(state, input) {
   const cameraLost = state.cameraLost && scan.mode === "paused"
   if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan, cameraLost }, effects: [] }
   const sent = send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
-  return { state: sent.state, effects: [{ type: "announce", flowItemKey: confirmed.key }, ...sent.effects] }
+  const announcement = { flowItemKey: confirmed.key, dueAt: now + FIXED.announceWaitMs, spoken: false }
+  return { state: { ...sent.state, announcement }, effects: sent.effects }
+}
+
+// 決まった定型文の読み上げを、まだなら 1 回だけ出す
+function announce(state, outcome) {
+  const announcement = state.announcement
+  if (!announcement || announcement.spoken) return { state, effects: [] }
+  return {
+    state: { ...state, announcement: { ...announcement, spoken: true } },
+    effects: [{ type: "announce", flowItemKey: announcement.flowItemKey, outcome }]
+  }
+}
+
+// 送信中の時計。返事を待ちすぎたら「伝えています」を読む（送信はそのまま待つ）
+function onSwitchWhileSending(state, { now }) {
+  if (!state.announcement || now < state.announcement.dueAt) return { state, effects: [] }
+  return announce(state, "unsure")
 }
 
 function onSendResult(state, { now, attempt, outcome }) {
   if (attempt !== state.attempt) return { state, effects: [] }
   if (outcome.kind === "saved") {
     const done = { name: outcome.name, savedToHistory: outcome.savedToHistory }
-    return { state: { ...state, phase: "done", pending: null, failures: 0, done, doneUntil: now + state.settings.doneMs }, effects: [] }
+    return announce({ ...state, phase: "done", pending: null, failures: 0, done, doneUntil: now + state.settings.doneMs }, "saved")
   }
   if (outcome.kind === "halt") {
-    return { state: { ...state, phase: "halted", pending: null, haltReason: outcome.reason }, effects: [] }
+    return announce({ ...state, phase: "halted", pending: null, haltReason: outcome.reason }, "unsure")
   }
-  return { state: { ...state, phase: "unknown", failures: state.failures + 1 }, effects: [] }
+  return announce({ ...state, phase: "unknown", failures: state.failures + 1 }, "unsure")
+}
+
+// 声の読み始め・読み終わりは、スキャン中だけ scan_sequencer へ渡す
+function onVoice(state, input) {
+  return { state: { ...state, scan: stepScan(state.scan, input, state.settings).state }, effects: [] }
 }
 
 // 入力ごとの「どの phase の時に、どうするか」。ここに無い組み合わせは何もしない。
 const handlers = {
-  start: { idle: (state) => (state.pending ? { state: { ...state, phase: "unknown" }, effects: [] } : restart(state)) },
+  start: { idle: (state, input) => (state.pending ? { state: { ...state, phase: "unknown" }, effects: [] } : restart(state, input.intro === true)) },
+
+  voiceStarted: { running: onVoice },
+  voiceEnded: { running: onVoice },
 
   stop: {
     running: toIdle,
@@ -262,15 +302,16 @@ const handlers = {
     done: (state) => ({ state: { ...state, phase: "suspended", done: null, doneUntil: null }, effects: [RESET_INPUT] }),
     // 返事を待たずに打ち切る。届いたかは分からないので、戻った時に「確認できません」で介助者に任せる
     sending: (state) => ({
-      state: { ...state, phase: "unknown", failures: state.failures + 1, attempt: state.attempt + 1 },
+      state: { ...state, phase: "unknown", failures: state.failures + 1, attempt: state.attempt + 1, announcement: null },
       effects: [CANCEL_SEND]
     })
   },
 
-  resume: { suspended: restart },
+  resume: { suspended: (state) => restart(state) },
 
   switch: {
     running: onSwitchWhileRunning,
+    sending: onSwitchWhileSending,
     done: (state, { now }) => (now >= state.doneUntil ? restart(state) : { state, effects: [] })
   },
 
