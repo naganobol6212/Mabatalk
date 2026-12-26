@@ -36,6 +36,11 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     visit message_category_blink_scan_path(category)
     page.execute_script(<<~JS, settings.to_json)
       document.querySelector("[data-controller~='scan']").setAttribute("data-scan-settings-value", arguments[0])
+      // 本物の声を Mac から出さない（--mute-audio でも消えないことがある）。声が無い端末と同じにする。
+      // 読み上げを確かめるテストは install_speech で差し替える
+      speechSynthesis.getVoices = () => []
+      speechSynthesis.cancel = () => {}
+      speechSynthesis.speak = () => {}
     JS
     watch_highlights
     watch_waits
