@@ -1,47 +1,31 @@
-// 合図の音（Web Audio）と、選んだ文の読み上げ（speechSynthesis）。画面のどこからでも同じ準備を使えるよう、1 つだけ持つ。
-// ここだけはブラウザの機能を使う（node のテストはしない）。外部のサービスは使わない。
+// 合図の音（audio 要素で、短い音のファイルを鳴らす）と、選んだ文の読み上げ（speechSynthesis）。画面のどこからでも同じ準備を使えるよう、1 つだけ持つ。
+// ここだけはブラウザの機能を使う（node のテストはしない）。外部のサービスは使わない。音のファイルは同じサイト（public/blink/sounds）から配る。
 //
-// prepareSound … 必ずタップの処理の中で呼ぶ（iPad の Safari は、タップの中で準備しないと音が出ない）。
-//   iPad では、何もしないと合図の音が聞こえなかった（消音スイッチ・音の種類の扱い）。audioSession を playback にして直す。
-// wakeSound    … 画面に戻った時・読み上げのあとなど、タップの外で止まった音を起こし直す（準備していなければ何もしない）。
-//   iPad の Safari は、ホームに出ると音が interrupted になり、タップの外の resume() では戻らないことがある
-//   （WebKit の既知の不具合 273511・281955・263627・276016）。戻らない時は watchSound に「鳴らせない」を知らせる
-// restoreSound … タップ・キーの処理の中で、止まった音を確かに戻す。準備していない・鳴らせる時は何もしない。
-//   止まっている（running でない）音は、resume() に頼らず作り直す（interrupted のまま固まった音は resume() でも戻らない）
-// watchSound   … 「準備した音が鳴らせない」かどうかを知らせてもらう（画面に「音を戻す」を出すため）。戻り値で止める
-// playSound    … 鳴らす。準備していない・使えない時は何もしない（音が出なくても画面の合図で進められる）
+// なぜ audio 要素か: iPad の Safari（iPadOS 26.6.1）で、ホームから戻ったあと Web Audio（AudioContext）は
+//   resume しても・作り直しても（タップの外では）鳴らなかった（state は running のまま無音になることもある。WebKit 291892・217606）。
+//   比べたページで、タップなしで鳴ったのは「最初のタップで準備した audio 要素」だけだった。そのやり方をそのまま使う。
+//
+// prepareSound … 必ずタップの処理の中で呼ぶ（iPad の Safari は、タップの中で一度鳴らした audio 要素しか、あとでタップの外で鳴らせない）。
+//   audioSession を playback にし（消音スイッチで消えないように）、4 つの音の要素を作って、消したまま一度流して止める。
+//   要素は作り直さず、ずっと使い回す
+// restoreSound … タップ・キーの処理の中で、鳴らせなくなった音（play() が拒まれた）を使えるようにし直す。それ以外は何もしない
+// watchSound   … 「準備した音が鳴らせない（play() が拒まれた）」かどうかを知らせてもらう（画面に「音を戻す」を出すため）。戻り値で止める
+// playSound    … 鳴らす。準備していない時は何もしない（音が出なくても画面の合図で進められる）
 //   pon    … 保持時間に届いた（長いまばたきを受け付けた）。本人向けの「届いた」の合図はこれ 1 つ
 //   cue    … 調整の区切り（「目を開けて」「目を閉じて」の始め）
 //   finish … 調整の終わり（短く 2 回）
 //   alert  … カメラでスキャン中に、カメラ・読み取りが途中で止まって休止した（介助者を呼ぶ。低い音を長めに 2 回）
+//   音ごとに要素を分けるので、違う音は重なっても欠けない。同じ音を続けて鳴らした時は、頭から鳴らし直す
+//   音のファイルは bin/rails blink:sounds で作る（高さ・長さ・大きさは前の Web Audio の音と同じ）
 //
-// 読み上げ:
-// prepareSpeech … 声の一覧を読み、遅れて届いた時も選び直す（voiceschanged）。何度呼んでもよい
-// speak(text)   … 前の読み上げを止めてから、ja-JP で読む。読めない時は false を返す（呼ぶ側が文を大きく出す）。
-//   読めない時: speechSynthesis が無い / 端末の中の日本語の声が無い（声の一覧がまだ届いていない時も）/
-//             「聞こえない」と決めた（setSpeechHeard(false)）
-//   使うのは端末の中の声（localService）だけで、必ずその声を指定する。ネット経由の声（Chrome の「Google 日本語」など）は、
-//   読む文が外へ送られるので使わない（声を指定しないと、ブラウザがネット経由の声を選ぶことがある）
-//   iPad は、最初の読み上げをタップの中で行わないと話し始めない見込み。「音を確かめて開始」の試しの読み上げがそれを兼ねる
-//   読み終わった時（失敗も）に合図の音を起こし直す（読み上げで音が止まったままにならないように）
-//   読み始めたあとで拒まれた・失敗した時（utterance の error）は onFailed を呼ぶ（呼ぶ側が文を大きく出す）。
-//   前の読み上げを自分で止めた時に届く canceled・interrupted は、失敗と数えない
-// stopSpeech    … 読み上げを止める（画面が隠れた・ページを離れる時）
+// ロック画面などに「再生中」が残らないよう、どの音も 1 秒未満で、鳴り終われば止まる。
 
-const SOUNDS = {
-  pon: [{ frequency: 880, at: 0, ms: 160 }],
-  cue: [{ frequency: 660, at: 0, ms: 120 }],
-  finish: [{ frequency: 660, at: 0, ms: 100 }, { frequency: 660, at: 0.18, ms: 100 }],
-  alert: [{ frequency: 440, at: 0, ms: 300 }, { frequency: 440, at: 0.45, ms: 300 }]
-}
-const VOLUME = 0.35
+const SOUND_NAMES = ["pon", "cue", "finish", "alert"]
+const SOUND_PATH = "/blink/sounds"
 
-let context = null
+const players = new Map()
 let blocked = false
-let checkTimer = null
 const watchers = new Set()
-// 戻そうとしてから、まだ鳴らせないと決めるまでの待ち（resume() は非同期で、すぐには running にならない）
-const CHECK_MS = 800
 
 function usePlaybackSession() {
   try {
@@ -57,59 +41,70 @@ function setBlocked(value) {
   for (const watcher of watchers) watcher(blocked)
 }
 
-function checkSound() {
-  setBlocked(Boolean(context) && context.state !== "running")
+// 「鳴らせない」と決めるのは、ブラウザに拒まれた時（NotAllowedError）だけ。
+// 読み込み途中で止めた（AbortError）などは、次に鳴らせば鳴るので知らせない
+function refused(error) {
+  if (error?.name === "NotAllowedError") setBlocked(true)
 }
 
-function checkSoon() {
-  clearTimeout(checkTimer)
-  checkTimer = setTimeout(checkSound, CHECK_MS)
+function createPlayer(name) {
+  const element = new Audio(`${SOUND_PATH}/${name}.wav`)
+  element.preload = "auto"
+  element.setAttribute("playsinline", "")
+  element.disableRemotePlayback = true
+  return { element, priming: false }
 }
 
-function createContext() {
-  const created = new AudioContext()
-  created.addEventListener?.("statechange", () => {
-    if (created !== context) return
-    if (created.state === "running") setBlocked(false)
-    else checkSoon()
-  })
-  return created
+// タップの中で、消したまま一度流して止める（これで、あとからタップの外でも鳴らせる）。
+// 流している途中で本当に鳴らす（playSound）ことになったら、止めずにそのまま鳴らす
+function prime(player) {
+  const { element } = player
+  player.priming = true
+  element.muted = true
+  let played
+  try {
+    played = element.play()
+  } catch (error) {
+    played = Promise.reject(error)
+  }
+  Promise.resolve(played).then(
+    () => {
+      if (!player.priming) return
+      player.priming = false
+      element.pause()
+      element.currentTime = 0
+      element.muted = false
+      setBlocked(false)
+    },
+    (error) => {
+      if (!player.priming) return
+      player.priming = false
+      element.muted = false
+      refused(error)
+    }
+  )
 }
 
-// 必ずタップ・キーの処理の中で呼ぶ。止まっている音は作り直す
+// 必ずタップ・キーの処理の中で呼ぶ
 export function prepareSound() {
   usePlaybackSession()
-  try {
-    if (context && context.state !== "running") {
-      context.close?.().catch(() => {})
-      context = null
+  for (const name of SOUND_NAMES) {
+    if (players.has(name)) continue
+    try {
+      const player = createPlayer(name)
+      players.set(name, player)
+      prime(player)
+    } catch {
+      // audio 要素が使えないブラウザでは、音なしで進める（画面の合図で進められる）
     }
-    context ??= createContext()
-    // 無音を一瞬鳴らして、出力を起こしておく
-    const silent = context.createBufferSource()
-    silent.buffer = context.createBuffer(1, 1, 22050)
-    silent.connect(context.destination)
-    silent.start(0)
-  } catch {
-    context = null
   }
-  wakeSound()
+  restoreSound()
 }
 
 export function restoreSound() {
-  if (context && context.state !== "running") prepareSound()
-}
-
-export function wakeSound() {
-  if (!context) return
+  if (!blocked) return
   usePlaybackSession()
-  if (context.state === "running") return setBlocked(false)
-  // interrupted のままの音は、いったん suspend してから resume すると戻ることがある（WebKit 276016 の回避策）
-  const resumed = context.state === "interrupted"
-    ? context.suspend().catch(() => {}).then(() => context?.resume())
-    : context.resume()
-  resumed?.catch?.(() => {})
-  checkSoon()
+  for (const player of players.values()) prime(player)
 }
 
 export function watchSound(watcher) {
@@ -118,31 +113,18 @@ export function watchSound(watcher) {
   return () => watchers.delete(watcher)
 }
 
-// 鳴らす時に running でなければ、その場で「鳴らせない」を知らせる（本人の「届いた」の合図を黙って落とさない）
 export function playSound(kind) {
-  const tones = SOUNDS[kind]
-  if (!context || !tones) return
-  if (context.state !== "running") setBlocked(true)
-  wakeSound()
+  const player = players.get(kind)
+  if (!player) return
+  const { element } = player
+  player.priming = false
   try {
-    for (const { frequency, at, ms } of tones) tone(frequency, context.currentTime + at, ms / 1000)
-  } catch {
-    // 鳴らせなくても止めない
+    element.muted = false
+    element.currentTime = 0
+    Promise.resolve(element.play()).then(() => setBlocked(false), refused)
+  } catch (error) {
+    refused(error)
   }
-}
-
-function tone(frequency, start, seconds) {
-  const oscillator = context.createOscillator()
-  const gain = context.createGain()
-  oscillator.type = "sine"
-  oscillator.frequency.value = frequency
-  gain.gain.setValueAtTime(0, start)
-  gain.gain.linearRampToValueAtTime(VOLUME, start + 0.01)
-  gain.gain.setValueAtTime(VOLUME, start + seconds - 0.03)
-  gain.gain.linearRampToValueAtTime(0, start + seconds)
-  oscillator.connect(gain).connect(context.destination)
-  oscillator.start(start)
-  oscillator.stop(start + seconds + 0.02)
 }
 
 let voice = null
@@ -184,9 +166,7 @@ export function speak(text, { onFailed } = {}) {
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = "ja-JP"
     utterance.voice = voice
-    utterance.onend = wakeSound
     utterance.onerror = (event) => {
-      wakeSound()
       if (!NOT_FAILURES.includes(event?.error)) onFailed?.()
     }
     window.speechSynthesis.speak(utterance)

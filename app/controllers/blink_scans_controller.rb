@@ -14,6 +14,8 @@ class BlinkScansController < ApplicationController
     policy.script_src :self, :wasm_unsafe_eval
     policy.worker_src :self
     policy.connect_src :self
+    # 合図の音（public/blink/sounds の audio 要素）。同じサイトからだけ読む
+    policy.media_src :self
     policy.img_src :self, :data
     policy.style_src :self, "https://fonts.googleapis.com"
     policy.font_src :self, "https://fonts.gstatic.com"

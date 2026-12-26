@@ -113,12 +113,17 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         configurable: true,
         value: { request: async () => { fake.locks++; return { release: async () => { fake.released++ } } } }
       })
-      // 鳴らした音の高さを控える（音そのものは --mute-audio で出ない）
-      fake.tones = []
-      const realStart = OscillatorNode.prototype.start
-      OscillatorNode.prototype.start = function (...args) {
-        fake.tones.push(this.frequency.value)
-        return realStart.apply(this, args)
+      // 鳴らした合図の音（audio 要素。pon・cue・finish・alert）を控える（音そのものは --mute-audio で出ない）。
+      // 消して流す準備（最初のタップの中）は数えない。読み込めない・拒まれた時は soundErrors に控える
+      fake.sounds = []
+      fake.soundErrors = []
+      const realPlay = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        const played = realPlay.call(this)
+        if (!(this instanceof HTMLAudioElement)) return played
+        const name = new URL(this.src).pathname.split("/").pop().replace(/\.wav$/, "")
+        if (!this.muted) fake.sounds.push(name)
+        return played.catch((error) => { fake.soundErrors.push(`${name}:${error.name}`); throw error })
       }
     JS
   end
@@ -241,6 +246,9 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     long_blink_on(highlighted("confirm:yes"))
     expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
     expect(page.evaluate_script("window.spoken")).to eq([ t("camera.speech_trial"), "みず" ])
+    # 合図の音は同じサイトの音のファイルで鳴り、読み込めない・拒まれることはない
+    expect(page.evaluate_script("fakeCam.sounds")).to include("pon", "cue", "finish")
+    expect(page.evaluate_script("fakeCam.soundErrors")).to eq([])
   end
 
   it "音が聞こえないまま進むと、選んだ文は読まずに大きく出す" do
@@ -400,9 +408,13 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       JS
     end
 
-    it "始める前のカメラの説明に、選び方を 1 文で出す" do
+    it "始める前のカメラの説明に、選び方を 1 文で出す（「伝えたい項目が光ったら」の言い方）" do
       open_camera_scan
       expect(camera).to have_content(t("camera.how_to_select"))
+      expect(camera).to have_content("伝えたい項目が光ったら、目を 1 秒閉じて選びます")
+      expect(page).to have_content("伝えたい項目が光っている時に")
+      expect(page).to have_no_content("選びたい文")
+      expect(page).to have_no_content("光った文")
     end
 
     it "練習は、いちばん大きい文字で「光ったら、目を 1 秒閉じてください」。取り消す練習も同じ形。光っている項目は画面の中に見える" do
@@ -427,13 +439,14 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       expect(in_view?("[data-practice-key='confirm:no']")).to be true
     end
 
-    it "スキャン中は「選びたい文が光ったら、目を 1 秒閉じます」。確認の画面でも同じ選び方だと出す。光っている項目は画面の中に見える" do
+    it "スキャン中は「伝えたい項目が光ったら、目を 1 秒閉じます」。確認の画面でも同じ選び方だと出す。光っている項目は画面の中に見える" do
       open_camera_scan
       sound_check
       calibrate_eyes
       tap_camera(t("camera.practice.start_scan"))
       expect(page).to have_css(highlighted(tea.key), wait: 10)
       expect(camera).to have_content(t("camera.running_hint"))
+      expect(camera).to have_content("伝えたい項目が光ったら、目を 1 秒閉じます")
       expect(in_view?("[data-key='#{tea.key}']")).to be true
 
       long_blink_on(highlighted(water.key))
@@ -537,7 +550,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       expect(page).to have_content(t("camera_lost"))
       expect(page).to have_content(t("paused"))
       expect(page).to have_no_css("[data-highlighted]")
-      expect(page.evaluate_script("fakeCam.tones.filter((f) => f === 440).length")).to eq(2)
+      expect(page.evaluate_script("fakeCam.sounds.filter((name) => name === 'alert').length")).to eq(1)
       sleep 2
       expect(page).to have_no_css("[data-highlighted]")
     end
@@ -576,61 +589,47 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     end
   end
 
-  # iPad の Safari の音（Web Audio）の動きを真似る。
-  #   ・タップ・キーの処理の中（ユーザーの操作）で作った・起こした音だけが鳴る（running）
-  #   ・ホームに出ると interrupted になり、戻っても、操作の外の resume() では戻らない（WebKit の既知の不具合 273511・281955 など）
-  #   ・interrupted のまま固まった音は、操作の中の resume() でも戻らないことがある。新しく作り直せば鳴る
-  # 鳴った音のうち、聞こえたもの（その時 running だったもの）を heard に数える
+  # iPad の Safari の音の動きを真似る（オーナーの iPad で比べた結果に合わせる）。
+  #   ・AudioContext は、ホームから戻るとタップなしでは鳴らない（今の作りでは使わない。作られたら数える）
+  #   ・audio 要素は、タップ・キーの処理の中で一度 play() した要素なら、戻ったあともタップの外で鳴る
+  #   ・まだ使えるようにしていない要素の、タップの外の play() は NotAllowedError で拒まれる
+  #   ・lock は、iPad が audio 要素まで拒むようになった場合（まだ見ていない）を真似る。タップの中で play() し直すまで拒む
+  # 鳴った音（消していないもの）を heard に、拒まれた音を refused に数える
   def install_ios_audio
     page.execute_script(<<~JS)
-      const audio = { contexts: [], heard: [], silent: [], inGesture: false }
+      const audio = { heard: [], refused: [], contexts: 0, elements: new Set(), inGesture: false }
       window.fakeAudio = audio
       for (const type of ["click", "keydown", "touchend"]) {
         window.addEventListener(type, () => { audio.inGesture = true; setTimeout(() => { audio.inGesture = false }, 0) }, true)
       }
-      class FakeAudioContext extends EventTarget {
-        constructor() {
-          super()
-          this.state = audio.inGesture ? "running" : "suspended"
-          this.currentTime = 0
-          this.destination = {}
-          audio.contexts.push(this)
-        }
-        setState(state) {
-          if (this.state === state) return
-          this.state = state
-          this.dispatchEvent(new Event("statechange"))
-        }
-        resume() {
-          if (this.state === "suspended" && audio.inGesture) this.setState("running")
-          return Promise.resolve()
-        }
-        suspend() { return Promise.resolve() }
-        close() { this.setState("closed"); return Promise.resolve() }
-        createBuffer() { return {} }
-        createBufferSource() { return { connect() {}, start() {} } }
-        createGain() {
-          return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect(node) { return node } }
-        }
-        createOscillator() {
-          const context = this
-          return {
-            frequency: { value: 0 },
-            connect(node) { return node },
-            start() { (context.state === "running" ? audio.heard : audio.silent).push(this.frequency.value) },
-            stop() {}
-          }
-        }
+      window.AudioContext = class {
+        constructor() { audio.contexts++; throw new Error("AudioContext は戻ったあと鳴らない") }
       }
-      window.AudioContext = FakeAudioContext
-      // ホームに出た時: 今の音は interrupted になる
-      audio.interrupt = () => { for (const context of audio.contexts) if (context.state !== "closed") context.setState("interrupted") }
-      audio.current = () => audio.contexts.filter((context) => context.state !== "closed").at(-1)?.state ?? null
+      const realPlay = HTMLMediaElement.prototype.play
+      const realPause = HTMLMediaElement.prototype.pause
+      HTMLMediaElement.prototype.play = function () {
+        if (!(this instanceof HTMLAudioElement)) return realPlay.call(this)
+        const name = new URL(this.src).pathname.split("/").pop().replace(/\.wav$/, "")
+        audio.elements.add(this)
+        if (audio.inGesture) this.unlocked = true
+        if (!this.unlocked) {
+          audio.refused.push(name)
+          return Promise.reject(new DOMException("not allowed", "NotAllowedError"))
+        }
+        if (!this.muted) audio.heard.push(name)
+        return Promise.resolve()
+      }
+      HTMLMediaElement.prototype.pause = function () {
+        if (this instanceof HTMLAudioElement) return
+        return realPause.call(this)
+      }
+      audio.lock = () => { for (const element of audio.elements) element.unlocked = false }
+      audio.unlocked = () => [...audio.elements].filter((element) => element.unlocked).length
     JS
   end
 
-  def heard_pons
-    page.evaluate_script("fakeAudio.heard.filter((f) => f === 880).length")
+  def heard_sounds(name)
+    page.evaluate_script("fakeAudio.heard.filter((n) => n === arguments[0]).length", name)
   end
 
   describe "ホームに出て戻ったあとの音（iPad の Safari を真似る）" do
@@ -644,51 +643,98 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     end
 
     def go_home_and_back
-      page.execute_script("fakeAudio.interrupt()")
       hide_page
       show_page
       expect(page).to have_css(highlighted(tea.key), wait: 10)
     end
 
-    it "戻ったあと音が鳴らせない時は、黙って進めず、介助者に「音を戻す」を出す。押すと合図の音が戻る" do
-      start_camera_with_ios_audio
-      before = heard_pons
-      go_home_and_back
-
-      expect(page).to have_content(t("sound_lost"), wait: 5)
-      tap_scan_button(t("sound_restore"))
-      expect(page).to have_no_content(t("sound_lost"), wait: 5)
-      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
-
-      long_blink_on(highlighted(water.key))
-      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
-      expect(heard_pons).to eq(before + 1)
+    # 画面のロック: pagehide と visibilitychange が届き、戻ると pageshow と visibilitychange が届く
+    def lock_and_unlock
+      hide_page
+      page.execute_script("window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))")
+      page.execute_script("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+      show_page
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
     end
 
-    it "スキャンの「停止」→「カメラを再開」のタップで、止まっていた音を起こし直す" do
+    def expect_pon_without_tap
+      before = heard_sounds("pon")
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
+      expect(heard_sounds("pon")).to eq(before + 1)
+      expect(page.evaluate_script("fakeAudio.refused")).to eq([])
+      expect(page).to have_no_content(t("sound_lost"))
+    end
+
+    it "合図の音は、最初のタップで準備した audio 要素で鳴らす（4 つとも準備する）。AudioContext は使わない" do
+      start_camera_with_ios_audio
+
+      expect(page.evaluate_script("fakeAudio.unlocked()")).to eq(4)
+      expect(page.evaluate_script("fakeAudio.contexts")).to eq(0)
+      expect(heard_sounds("cue")).to eq(2)
+      expect(heard_sounds("finish")).to eq(1)
+    end
+
+    it "ホームから戻ったあと、タップなしで「ポン」が鳴る。「音を戻す」は出さない" do
+      start_camera_with_ios_audio
+      go_home_and_back
+      expect_pon_without_tap
+    end
+
+    it "画面のロックから戻ったあとも、タップなしで「ポン」が鳴る" do
+      start_camera_with_ios_audio
+      lock_and_unlock
+      expect_pon_without_tap
+    end
+
+    it "戻ったあと「停止」→「カメラを再開」でも鳴る" do
       start_camera_with_ios_audio
       go_home_and_back
       tap_scan_button(t("stop"))
       tap_camera(t("camera.restart"))
-
-      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
-      expect(page).to have_no_content(t("sound_lost"))
-      long_blink_on(highlighted(water.key))
-      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
-      expect(page.evaluate_script("fakeAudio.silent.filter((f) => f === 880).length")).to eq(0)
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect_pon_without_tap
     end
 
-    it "スキャンの「停止」→「タップ・キーで開始」のタップでも、止まっていた音を起こし直す" do
+    it "戻ったあと「停止」→「タップ・キーで開始」→ カメラに戻しても鳴る" do
       start_camera_with_ios_audio
       go_home_and_back
       tap_scan_button(t("stop"))
       tap_scan_button(t("start"))
-
-      expect(page.evaluate_script("fakeAudio.current()")).to eq("running")
       expect(page).to have_no_content(t("sound_lost"))
+      tap_camera(t("camera.restart"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect_pon_without_tap
     end
 
-    it "音を準備していない時（タップ・キーだけ）は、「音を戻す」を出さない" do
+    it "選んだ文を読み上げたすぐあとも、タップなしで鳴る" do
+      start_camera_with_ios_audio
+      long_blink_on(highlighted(water.key))
+      long_blink_on(highlighted("confirm:yes"))
+      expect(page).to have_content(t("done_html", name: "みず"), wait: 10)
+      expect(page.evaluate_script("window.spoken").last).to eq("みず")
+      expect(page).to have_css(highlighted(tea.key), wait: 15)
+      expect_pon_without_tap
+    end
+
+    it "audio 要素まで拒まれた時だけ「音を戻す」を出す。押すと 4 つの音がまた鳴らせる" do
+      start_camera_with_ios_audio
+      page.execute_script("fakeAudio.lock()")
+      go_home_and_back
+      long_blink_on(highlighted(water.key))
+
+      expect(page).to have_content(t("sound_lost"), wait: 5)
+      tap_scan_button(t("sound_restore"))
+      expect(page).to have_no_content(t("sound_lost"), wait: 5)
+      expect(page.evaluate_script("fakeAudio.unlocked()")).to eq(4)
+
+      before = heard_sounds("pon")
+      long_blink_on(highlighted("confirm:no"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(heard_sounds("pon")).to eq(before + 1)
+    end
+
+    it "音を準備していない時（タップ・キーだけ）は、何も鳴らさず「音を戻す」も出さない" do
       open_camera_scan
       install_ios_audio
       tap_scan_button(t("start"))
@@ -696,6 +742,7 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       show_page
       sleep 1.2
       expect(page).to have_no_content(t("sound_lost"))
+      expect(page.evaluate_script("fakeAudio.refused")).to eq([])
     end
   end
 
