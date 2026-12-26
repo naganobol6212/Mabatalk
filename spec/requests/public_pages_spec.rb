@@ -74,7 +74,8 @@ RSpec.describe "画面の表示", type: :request do
           "「音を確かめて開始」",
           "「スキャンを始める」",
           "「タップ操作に切り替える」",
-          "「もう一度読む」"
+          "「もう一度読む」",
+          "「タップ・キーで開始」"
         )
         expect(text).not_to include("準備中")
       end
