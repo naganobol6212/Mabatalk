@@ -44,6 +44,8 @@ function driver({ items = ITEMS, overrides = {}, voice = false } = {}) {
     start(options = {}) { return apply({ type: "start", ...options }) },
     voiceStarted(id, maxMs) { return apply({ type: "voiceStarted", id, maxMs }) },
     voiceEnded(id) { return apply({ type: "voiceEnded", id }) },
+    announceStarted(now, maxMs) { return apply({ type: "announceStarted", now, maxMs }) },
+    announceEnded() { return apply({ type: "announceEnded" }) },
     stop() { return apply({ type: "stop" }) },
     suspend() { return apply({ type: "suspend" }) },
     resume() { return apply({ type: "resume" }) },
@@ -295,18 +297,38 @@ test("2 秒より前に「届いたか分からない」・介助者を呼ぶ返
   assert.deepEqual(halted.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
 })
 
-test("送信中に停止・画面が隠れた時は、どちらの合図も出さない（声は止める）", () => {
+test("送信中に停止した時は、どちらの合図も出さない（声は止める）", () => {
   const d = driver()
   const yesAt = sending(d)
   d.stop()
   d.run(yesAt + 50, yesAt + 5000)
   assert.deepEqual(d.announces, [])
+})
 
-  const hidden = driver()
-  const hiddenYes = sending(hidden)
-  hidden.suspend()
-  hidden.run(hiddenYes + 50, hiddenYes + 5000)
-  assert.deepEqual(hidden.announces, [])
+test("送信中に画面が隠れたら、隠れている間は合図を出さず、戻って「確認できません」を出す時に「伝えています」を 1 回だけ出す。送り直して記録できても出し直さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.suspend()
+  d.run(yesAt + 50, yesAt + 5000)
+  assert.deepEqual(d.announces, [], "隠れている間はだれも聞いていないので出さない")
+  d.resume()
+  assert.equal(d.screen, "unknown")
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+  d.suspend()
+  d.resume()
+  d.retry()
+  d.result(yesAt + 6000, SAVED)
+  assert.equal(d.screen, "done")
+  assert.equal(d.announces.length, 1)
+
+  // 2 秒たって「伝えています」を読んだあとに隠れた時は、戻っても読み直さない
+  const late = driver()
+  const lateYes = sending(late)
+  late.run(lateYes + 50, lateYes + 2100)
+  assert.equal(late.announces.length, 1)
+  late.suspend()
+  late.resume()
+  assert.equal(late.announces.length, 1)
 })
 
 test("「いいえ」で取り消した時・確認の時間切れでは、読み上げの合図を出さない", () => {
@@ -1184,4 +1206,53 @@ test("声: 止めている・送信中・完了表示のあいだは、待ちを
   assert.equal(yesAt, 0)
   d.stop()
   assert.equal(d.view.voiceHold, null)
+})
+
+// ---- 完了表示から先頭へ戻る時、決まった時の読み上げ（announce）を先頭の声で切らない ----
+test("完了表示: 決まった時の読み上げが続いている間は、完了の時間（4000ms）を過ぎても先頭へ戻らない。読み終わったら戻る", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 9000)
+  d.run(yesAt + 250, yesAt + 6000)
+  assert.equal(d.screen, "done", "読んでいる間は先頭を光らせない（先頭の名前の声も出さない）")
+  assert.equal(d.view.voiceHold, null)
+  d.announceEnded()
+  d.tick(yesAt + 6050)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+})
+
+test("完了表示: 読み終わりが届かなくても、上限（読み始めから maxMs）で先頭へ戻る", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 6000)
+  d.run(yesAt + 250, yesAt + 6150)
+  assert.equal(d.screen, "done")
+  d.tick(yesAt + 6200)
+  assert.equal(d.screen, "scanning")
+})
+
+test("完了表示: 読み上げが早く終わった時は、今までどおり 4000ms で戻る。次の完了表示に前の読み上げの待ちを持ち越さない", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 3000)
+  d.announceEnded()
+  d.run(yesAt + 250, yesAt + 4150)
+  assert.equal(d.screen, "done")
+  d.tick(yesAt + 4200)
+  assert.equal(d.screen, "scanning")
+
+  // 読み終わりが届かないまま止めた・戻った読み上げの待ちは、次へ持ち越さない
+  const e = driver()
+  const eYes = sending(e)
+  e.result(eYes + 200, SAVED)
+  e.announceStarted(eYes + 200, 60000)
+  e.stop()
+  const again = sending(e, eYes + 1000)
+  e.result(again + 200, SAVED)
+  e.run(again + 250, again + 4200)
+  assert.equal(e.screen, "scanning")
 })

@@ -100,13 +100,34 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
       window.spoken = []
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
       speechSynthesis.getVoices = () => [{ lang: "ja-JP", name: "Kyoko", localService: true }]
-      speechSynthesis.cancel = () => {}
-      // 読み上げは偽物（Mac で本物の声を出さない）。50ms で読み終わる。声と合図の音の順番を timeline に控える
+      // 読み上げは偽物（Mac で本物の声を出さない）。本物に近く、読んでいる間は speaking が true で、50ms で読み終わる。
+      // cancel() は読みかけの声を止め、その声に onerror（interrupted）を届ける。止められた文は interrupted に控える。
+      // 声・止めた声・合図の音の順番を timeline に控える
       fake.timeline = []
+      window.interrupted = []
+      let current = null
+      Object.defineProperty(speechSynthesis, "speaking", { configurable: true, get: () => current !== null })
+      Object.defineProperty(speechSynthesis, "pending", { configurable: true, get: () => false })
+      speechSynthesis.resume = () => {}
+      speechSynthesis.cancel = () => {
+        if (!current) return
+        const { utterance, timer } = current
+        clearTimeout(timer)
+        current = null
+        window.interrupted.push(utterance.text)
+        fake.timeline.push(`cancel:${utterance.text}`)
+        utterance.onerror?.({ error: "interrupted" })
+      }
       speechSynthesis.speak = (utterance) => {
         window.spoken.push(utterance.text)
         fake.timeline.push(`voice:${utterance.text}`)
-        setTimeout(() => utterance.onend?.({}), 50)
+        const me = { utterance, timer: null }
+        current = me
+        me.timer = setTimeout(() => {
+          if (current !== me) return
+          current = null
+          utterance.onend?.({})
+        }, 50)
       }
       fake.set = (changes) => {
         Object.assign(fake, changes)
@@ -784,6 +805,31 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         "voice:#{t("camera.calibration.closed")}", "sound:cue",
         "sound:finish", "voice:#{t("camera.speech.calibration_done")}"
       ])
+    end
+
+    it "調整: 「測り終わりました。目を開けてください」を読み終わってから練習へ進む（練習の説明で切らない）" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      done_text = t("camera.speech.calibration_done")
+      select_text = "#{t("camera.practice.select")}。#{t("camera.practice.select_sub")}"
+      expect(page.evaluate_script("window.interrupted")).not_to include(done_text)
+      expect(timeline.index("voice:#{done_text}")).to be < timeline.index("voice:#{select_text}")
+    end
+
+    it "練習: 「項目の読み上げ」が切なら「練習」「いいえ」の名前は読まない。やり方の説明は読む" do
+      open_camera_scan
+      find_button(t("item_speech.label")).click
+      sound_check
+      calibrate_eyes
+      long_blink_on(practice_lit("practice:item"))
+      long_blink_on(practice_lit("confirm:no"))
+      expect(page).to have_content(t("camera.practice.done"), wait: 10)
+      spoken = page.evaluate_script("window.spoken")
+      expect(spoken).to include(t("camera.calibration.open"), t("camera.calibration.closed"),
+                                "#{t("camera.practice.select")}。#{t("camera.practice.select_sub")}",
+                                "#{t("camera.practice.cancel")}。#{t("camera.practice.cancel_sub")}", t("camera.practice.done"))
+      expect(spoken).not_to include(t("camera.practice.item"), t("no"), t("yes"))
     end
 
     it "練習: 段階が変わった時に説明を 1 回読み、練習の項目・「いいえ」も光るたびに読む" do
