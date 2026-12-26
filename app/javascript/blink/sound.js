@@ -12,7 +12,10 @@
 // 読み上げ:
 // prepareSpeech … 声の一覧を読み、遅れて届いた時も選び直す（voiceschanged）。何度呼んでもよい
 // speak(text)   … 前の読み上げを止めてから、ja-JP で読む。読めない時は false を返す（呼ぶ側が文を大きく出す）。
-//   読めない時: speechSynthesis が無い / 声の一覧が届いているのに日本語の声が無い / 「聞こえない」と決めた（setSpeechHeard(false)）
+//   読めない時: speechSynthesis が無い / 端末の中の日本語の声が無い（声の一覧がまだ届いていない時も）/
+//             「聞こえない」と決めた（setSpeechHeard(false)）
+//   使うのは端末の中の声（localService）だけで、必ずその声を指定する。ネット経由の声（Chrome の「Google 日本語」など）は、
+//   読む文が外へ送られるので使わない（声を指定しないと、ブラウザがネット経由の声を選ぶことがある）
 //   iPad は、最初の読み上げをタップの中で行わないと話し始めない見込み。「音を確かめて開始」の試しの読み上げがそれを兼ねる
 //   読み終わった時（失敗も）に合図の音を起こし直す（読み上げで音が止まったままにならないように）
 // stopSpeech    … 読み上げを止める（画面が隠れた・ページを離れる時）
@@ -81,7 +84,6 @@ function tone(frequency, start, seconds) {
 }
 
 let voice = null
-let voicesKnown = false
 let speechHeard = true
 let listening = false
 
@@ -89,9 +91,8 @@ const speechSupported = () => typeof window !== "undefined" && "speechSynthesis"
 
 function pickVoice() {
   const voices = window.speechSynthesis.getVoices()
-  voicesKnown = voices.length > 0
-  voice = voices.find((candidate) => candidate.lang === "ja-JP" && candidate.localService) ??
-    voices.find((candidate) => /^ja/i.test(candidate.lang)) ?? null
+  const local = voices.filter((candidate) => candidate.localService && /^ja/i.test(candidate.lang))
+  voice = local.find((candidate) => candidate.lang === "ja-JP") ?? local[0] ?? null
 }
 
 export function prepareSpeech() {
@@ -101,7 +102,7 @@ export function prepareSpeech() {
     if (!listening) window.speechSynthesis.addEventListener("voiceschanged", pickVoice)
     listening = true
   } catch {
-    // 声の一覧が読めなくても、読むときに ja-JP を指定して試す
+    // 声の一覧が読めない時は、読まずに文を大きく出す
   }
 }
 
@@ -113,12 +114,12 @@ export function speak(text) {
   if (!speechSupported() || !speechHeard || !text) return false
   // 声の一覧は遅れて届くことがあるので、読むたびに選び直す
   prepareSpeech()
-  if (voicesKnown && !voice) return false
+  if (!voice) return false
   try {
     window.speechSynthesis.cancel()
     const utterance = new SpeechSynthesisUtterance(text)
     utterance.lang = "ja-JP"
-    if (voice) utterance.voice = voice
+    utterance.voice = voice
     utterance.onend = wakeSound
     utterance.onerror = wakeSound
     window.speechSynthesis.speak(utterance)

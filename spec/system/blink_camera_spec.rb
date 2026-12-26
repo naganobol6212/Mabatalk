@@ -95,7 +95,8 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
         return worker
       }
       window.spoken = []
-      speechSynthesis.getVoices = () => []
+      window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+      speechSynthesis.getVoices = () => [{ lang: "ja-JP", name: "Kyoko", localService: true }]
       speechSynthesis.cancel = () => {}
       speechSynthesis.speak = (utterance) => { window.spoken.push(utterance.text) }
       fake.set = (changes) => {

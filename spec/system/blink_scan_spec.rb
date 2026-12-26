@@ -672,15 +672,21 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     end
   end
 
-  # 読み上げ（speechSynthesis）は偽物にして、読んだ文と止めた回数を控える。voices は声の一覧（空なら一覧がまだ届いていない）
-  def install_speech(voices: [])
+  # 読み上げ（speechSynthesis）は偽物にして、読んだ文・声・止めた回数を控える。voices は声の一覧
+  # （ふだんは端末の中の日本語の声が 1 つある。偽の声を指定できるよう、SpeechSynthesisUtterance も偽物にする）
+  LOCAL_JA_VOICE = { lang: "ja-JP", name: "Kyoko", localService: true }.freeze
+
+  def install_speech(voices: [ LOCAL_JA_VOICE ])
     page.execute_script(<<~JS, voices)
       const voices = arguments[0]
       window.spoken = []
       window.speechCancels = 0
+      window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
       speechSynthesis.getVoices = () => voices
       speechSynthesis.cancel = () => { window.speechCancels++ }
-      speechSynthesis.speak = (utterance) => { window.spoken.push({ text: utterance.text, lang: utterance.lang, cancelsBefore: window.speechCancels }) }
+      speechSynthesis.speak = (utterance) => {
+        window.spoken.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name ?? null, cancelsBefore: window.speechCancels })
+      }
     JS
   end
 
@@ -704,7 +710,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
 
       expect(page).to have_content(t("unknown.title"), wait: 10)
-      expect(spoken).to eq([ { "text" => "おちゃ", "lang" => "ja-JP", "cancelsBefore" => 1 } ])
+      expect(spoken).to eq([ { "text" => "おちゃ", "lang" => "ja-JP", "voice" => "Kyoko", "cancelsBefore" => 1 } ])
       expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
 
       click_button t("announce_again")
@@ -725,6 +731,24 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       expect(spoken).to eq([])
       expect(page).to have_css(highlighted(tea.key), wait: 10)
       expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+    end
+
+    it "日本語の声がネット経由のもの（端末の外で読む声）しか無い時も、読まずに大きく出す（選んだ文を外へ送らない）" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [ { lang: "ja-JP", name: "Google 日本語", localService: false } ])
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken).to eq([])
+    end
+
+    it "声の一覧がまだ届いていない時も、ブラウザ任せの声では読まず、大きく出す" do
+      start_scan(FAST_SETTINGS.merge(doneMs: 3000))
+      install_speech(voices: [])
+      send_tea
+
+      expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
+      expect(spoken).to eq([])
     end
 
     it "「いいえ」で取り消した時は読まない" do
