@@ -708,7 +708,7 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     end
   end
 
-  # 偽の推論は、カメラのコントローラ（まだ無い）の代わりに、本物と同じイベントで結果を流す（install_fake_camera）
+  # 偽の推論は、カメラのコントローラの代わりに、本物と同じイベントで結果を流す（install_fake_camera。カメラのコントローラ自体は blink_camera_spec.rb で通す）
   describe "カメラ中（偽の推論）" do
     it "目を閉じたままの間は、光っている項目が変わらない（閉眼中・決定待ちのあいだは待ちを出さない）。開けると同じ項目の残りから続く" do
       start_camera_scan

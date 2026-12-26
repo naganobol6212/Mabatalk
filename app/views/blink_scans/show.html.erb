@@ -21,14 +21,14 @@
       <% end %>
 
       <%# 時間の設定は data-scan-settings-value（JSON）で上書きできる。ふだんは付けない（system spec が短くするのに使う） %>
-      <%# camera-switch:* はカメラのコントローラ（まだ無い）から届くイベント。届くまではキー・タップだけで動く %>
+      <%# camera-switch:* は中のカメラのコントローラから届くイベント。カメラを使っていない間は、キー・タップだけで動く %>
       <%# 待ち（カメラ中に時計が止まっている）の見た目: 太い枠を点線にし、拡大をやめる（色だけに頼らない） %>
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
-           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame">
+           data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped">
 
         <div class="flex gap-4">
           <button type="button" class="btn btn-lg btn-primary text-xl" data-scan-target="startButton" data-action="scan#start">
@@ -40,6 +40,124 @@
         </div>
 
         <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle"><%= t(".intro") %></p>
+
+        <%# まばたき入力のカメラ（camera_switch_controller）。スキャン（外側の scan）の中に置くが、呼び合わずイベントだけでやりとりする。
+            「開始」ボタンの下に置く（キー・タップだけで使う時の「開始」の位置を変えない）。
+            Worker・WASM・モデルの場所は data 属性で渡す。時間の設定は data-camera-switch-settings-value で上書きできる（system spec 用） %>
+        <section class="w-full rounded-2xl bg-white p-4 flex flex-col items-center gap-4 text-center"
+                 aria-label="<%= t(".camera.heading") %>"
+                 data-controller="camera-switch"
+                 data-camera-switch-worker-url-value="<%= asset_path("face_worker.js") %>"
+                 data-camera-switch-wasm-base-value="/mediapipe/tasks-vision/1.2.3/wasm"
+                 data-camera-switch-model-url-value="/mediapipe/models/face_landmarker-float16-1.task"
+                 data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
+                 data-action="scan:tag@document->camera-switch#tagged visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
+          <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
+          <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
+            <p class="text-base text-stone-700"><%= t(".camera.privacy") %></p>
+            <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
+            <label class="label cursor-pointer gap-2 text-base text-stone-700">
+              <input type="checkbox" class="checkbox" data-camera-switch-target="keepCalibration" checked>
+              <%= t(".camera.keep_calibration") %>
+            </label>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="sound" hidden>
+            <p class="text-2xl font-bold text-stone-900"><%= t(".camera.sound_question") %></p>
+            <div class="flex flex-wrap justify-center gap-4">
+              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#soundDone"><%= t(".camera.sound_yes") %></button>
+              <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#soundNotHeard"><%= t(".camera.sound_no") %></button>
+            </div>
+            <div class="flex flex-col items-center gap-3" data-camera-switch-target="soundHelp" hidden>
+              <p class="text-base text-stone-800"><%= t(".camera.sound_help") %></p>
+              <div class="flex flex-wrap justify-center gap-4">
+                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundAgain"><%= t(".camera.sound_again") %></button>
+                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundDone"><%= t(".camera.sound_skip") %></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-3" role="status" data-camera-switch-target="panel" data-steps="loading" hidden>
+            <span class="loading loading-spinner loading-lg text-primary"></span>
+            <p class="text-xl text-stone-800"><%= t(".camera.loading") %></p>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="previous" hidden>
+            <p class="text-2xl font-bold text-stone-900">
+              <%= t(".camera.previous_question_html", time: tag.span(data: { camera_switch_target: "previousTime" })) %>
+            </p>
+            <p class="text-base text-stone-700"><%= t(".camera.previous_help") %></p>
+            <div class="flex flex-wrap justify-center gap-4">
+              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#usePrevious"><%= t(".camera.previous_use") %></button>
+              <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#recalibrate"><%= t(".camera.previous_redo") %></button>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="calibrate" hidden>
+            <p class="text-base text-stone-700" data-camera-switch-target="staleNote" hidden><%= t(".camera.calibration.stale") %></p>
+            <div class="flex flex-col items-center gap-4" data-camera-switch-target="calibrationStep" data-phase="intro" hidden>
+              <p class="text-xl text-stone-800"><%= t(".camera.calibration.intro") %></p>
+              <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.start") %></button>
+            </div>
+            <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="open" hidden><%= t(".camera.calibration.open") %></p>
+            <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="closed" hidden><%= t(".camera.calibration.closed") %></p>
+            <div class="flex flex-col items-center gap-4" role="alert" data-camera-switch-target="calibrationStep" data-phase="failed" hidden>
+              <% %w[insufficientFrames contrast].each do |reason| %>
+                <p class="text-xl text-stone-800" data-camera-switch-target="calibrationError" data-reason="<%= reason %>" hidden><%= t(".camera.calibration.failed.#{reason.underscore}") %></p>
+              <% end %>
+              <div class="flex flex-wrap justify-center gap-4">
+                <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startCalibration"><%= t(".camera.calibration.retry") %></button>
+                <% %w[right left].each do |eye| %>
+                  <button type="button" class="btn btn-lg text-xl" data-camera-switch-target="suggestedEye" data-action="camera-switch#useSuggestedEye" data-camera-switch-eye-param="<%= eye %>" hidden><%= t(".camera.calibration.use_eye.#{eye}") %></button>
+                <% end %>
+              </div>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="practice" hidden>
+            <% %w[select cancel done].each do |step| %>
+              <p class="text-xl text-stone-800" data-camera-switch-target="practiceStep" data-step="<%= step %>" hidden><%= t(".camera.practice.#{step}") %></p>
+            <% end %>
+            <% %w[yes timeout].each do |note| %>
+              <p class="text-lg font-bold text-amber-800" data-camera-switch-target="practiceNote" data-note="<%= note %>" hidden><%= t(".camera.practice.note.#{note}") %></p>
+            <% end %>
+            <div class="grid grid-cols-2 gap-6 w-full max-w-md p-2">
+              <div class="col-span-2 bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-3xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="practice:item" data-steps="select" hidden><%= t(".camera.practice.item") %></div>
+              <div class="bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-4xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="confirm:no" data-steps="cancel" hidden><%= t(".no") %></div>
+              <div class="bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-4xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="confirm:yes" data-steps="cancel" hidden><%= t(".yes") %></div>
+            </div>
+            <%# 練習中の目の様子の手がかり（ポンが鳴らない＝まだ受け付けていない、を伝える） %>
+            <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="noface" hidden><%= t(".wait.noface") %></p>
+            <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="arming rest refractory" hidden><%= t(".camera.practice.hint_wait") %></p>
+            <button type="button" class="btn btn-lg btn-primary text-xl" data-action="camera-switch#startScan"><%= t(".camera.practice.start_scan") %></button>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="running" hidden>
+            <p class="text-base text-stone-700"><%= t(".camera.running") %></p>
+            <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#stopCamera"><%= t(".camera.stop") %></button>
+          </div>
+
+          <%# カメラの準備から使っている間まで、介助者はいつでもタップ操作に切り替えられる（カメラは止まる） %>
+          <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="panel" data-steps="loading previous calibrate practice running" data-action="camera-switch#switchToTap" hidden><%= t(".camera.switch_to_tap") %></button>
+
+          <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="off" hidden>
+            <% %w[stopped tap unsupported denied nocamera loadFailed ended].each do |reason| %>
+              <p class="text-xl text-stone-800" role="status" data-camera-switch-target="offReason" data-reason="<%= reason %>" hidden><%= t(".camera.off.#{reason.underscore}") %></p>
+            <% end %>
+            <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="restartButton" data-action="camera-switch#restart"><%= t(".camera.restart") %></button>
+          </div>
+
+          <%# 調整値はこの端末にだけ残る。消すのはこのキーだけ（ほかのサイトのデータには触らない） %>
+          <div class="flex flex-col items-center gap-1" data-camera-switch-target="panel" data-steps="ready previous calibrate off" hidden>
+            <button type="button" class="btn btn-ghost text-base" data-action="camera-switch#clearSaved"><%= t(".camera.clear") %></button>
+            <p class="text-base text-stone-700" role="status" data-camera-switch-target="cleared" hidden><%= t(".camera.cleared") %></p>
+          </div>
+        </section>
 
         <%# 待ちの理由（カメラ中に、スキャンの時計が止まっている時だけ 1 つ出る。scan_session の wait） %>
         <% %w[camera noface eyes stalled].each do |reason| %>

@@ -4,6 +4,7 @@ import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
+import { playSound } from "../blink/sound.js"
 
 // まばたきスキャン画面。状態の進め方は blink/scan_session.js（DOM なし）に任せ、
 // ここは「入力を渡す・時計を回す・記録を送る・画面に出す」だけをする。
@@ -23,6 +24,8 @@ import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSess
 //       calibration を省いた時は、前に受け取ったものを使う
 //   受け取る camera-switch:frame { frame }
 //       推論の結果 1 つ（blink_switch の frame。撮る時に、下の札を付けておく）。now は受け取った時の performance.now()（tick と同じ時計）
+//   受け取る camera-switch:start / camera-switch:stop
+//       練習を終えた時・カメラを再開した時にスキャンを始める / カメラの準備を始めた時・介助者がカメラを止めた時にスキャンを止める
 //   知らせる scan:tag { generation, highlightedKey }
 //       撮る時にフレームへ付ける札（blink_source の tag）。カメラ中だけ、変わるたびに、状態を進めた直後に同期で知らせる。
 //       reset で入力の回が進むと札が変わるので、知らせ直す（古い札の結果は捨てられる）。カメラの状態を受け取った時も知らせ直す
@@ -65,6 +68,11 @@ export default class extends Controller {
   stop() {
     this.apply({ type: "stop" })
     this.startButtonTarget.focus()
+  }
+
+  // カメラの側から止める時（camera-switch:stop）。介助者はカメラの画面を操作しているので、フォーカスは動かさない
+  cameraStopped() {
+    this.apply({ type: "stop" })
   }
 
   retry() {
@@ -124,8 +132,12 @@ export default class extends Controller {
     this.deliver(this.source.frame(performance.now(), detail?.frame, this.view.generation))
   }
 
-  // 入力源の結果を、選択処理へ渡す口
+  // 入力源の結果を、選択処理へ渡す口。
+  // 保持時間に届いた（holdReached）ら「ポン」を鳴らす。鳴らすのはスキャン中・確認中・休止中だけ
+  // （送信中・完了表示の間の長いまばたきでは鳴らさない）。音を準備していなければ鳴らない（キー・タップだけの時）
   deliver(result) {
+    const held = result.events?.some((event) => event.type === "holdReached")
+    if (held && SCANNING_SCREENS.includes(this.view.screen)) playSound("pon")
     this.apply({ type: "switch", ...result })
   }
 

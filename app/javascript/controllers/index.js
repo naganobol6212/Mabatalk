@@ -7,6 +7,9 @@ import { application } from "./application"
 import BarChartController from "./bar_chart_controller"
 application.register("bar-chart", BarChartController)
 
+import CameraSwitchController from "./camera_switch_controller"
+application.register("camera-switch", CameraSwitchController)
+
 import EditModeController from "./edit_mode_controller"
 application.register("edit-mode", EditModeController)
 
