@@ -52,7 +52,7 @@ const IDLE_VIEW = {
 export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
-    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback",
+    "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback", "blinkHint",
     "cameraLostNote"
   ]
   static values = { url: String, settings: Object }
@@ -315,7 +315,9 @@ export default class extends Controller {
 
   render() {
     const view = this.view
-    const signature = JSON.stringify({ view, announced: this.announced })
+    // カメラで選んでいる時（時計の持ち主がまばたき判定）だけ、まばたきの選び方を出す
+    const blink = Boolean(this.blinkSource) && this.source === this.blinkSource
+    const signature = JSON.stringify({ view, announced: this.announced, blink })
     if (signature === this.rendered) return
     this.rendered = signature
 
@@ -325,6 +327,7 @@ export default class extends Controller {
     }
     this.startButtonTarget.hidden = view.screen !== "idle" || this.cameraSetupActive
     this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
+    for (const element of this.blinkHintTargets) element.hidden = !blink
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
 
     // 待ちの時は、光っている項目を「待ち」の見た目にする（光らせたままにして、どこにいるかは消さない）

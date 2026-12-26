@@ -386,6 +386,76 @@ RSpec.describe "まばたきスキャン画面のカメラ", type: :system do
     expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
   end
 
+  # 「見るだけでは進まない。光ったら目を 1 秒閉じる」を、ひと目で分かるように出す（iPad 縦置き 834×1194 で見る）
+  describe "選び方の案内" do
+    before { page.driver.browser.manage.window.resize_to(834, 1194) }
+
+    # 要素が、上の固定のヘッダーと下のメニューに隠れずに、画面の中に入っているか
+    def in_view?(selector)
+      page.evaluate_script(<<~JS, selector)
+        (() => {
+          const rect = document.querySelector(arguments[0]).getBoundingClientRect()
+          return rect.top >= 56 && rect.bottom <= window.innerHeight - 64
+        })()
+      JS
+    end
+
+    it "始める前のカメラの説明に、選び方を 1 文で出す" do
+      open_camera_scan
+      expect(camera).to have_content(t("camera.how_to_select"))
+    end
+
+    it "練習は、いちばん大きい文字で「光ったら、目を 1 秒閉じてください」。取り消す練習も同じ形。光っている項目は画面の中に見える" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+
+      within(camera) do
+        expect(page).to have_css(".text-3xl.font-bold", text: t("camera.practice.select"))
+        expect(page).to have_content(t("camera.practice.select_sub"))
+      end
+      expect(page).to have_css(practice_lit("practice:item"))
+      expect(in_view?("[data-practice-key='practice:item']")).to be true
+
+      long_blink_on(practice_lit("practice:item"))
+      within(camera) do
+        expect(page).to have_css(".text-3xl.font-bold", text: t("camera.practice.cancel"), wait: 10)
+        expect(page).to have_content(t("camera.practice.cancel_sub"))
+        expect(page).to have_no_content(t("camera.practice.select_sub"))
+      end
+      expect(page).to have_css(practice_lit("confirm:no"), wait: 10)
+      expect(in_view?("[data-practice-key='confirm:no']")).to be true
+    end
+
+    it "スキャン中は「選びたい文が光ったら、目を 1 秒閉じます」。確認の画面でも同じ選び方だと出す。光っている項目は画面の中に見える" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      tap_camera(t("camera.practice.start_scan"))
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(camera).to have_content(t("camera.running_hint"))
+      expect(in_view?("[data-key='#{tea.key}']")).to be true
+
+      long_blink_on(highlighted(water.key))
+      expect(page).to have_content(t("confirm_question_html", name: "みず"), wait: 10)
+      expect(page).to have_content(t("confirm_blink_hint"))
+      expect(page).to have_css(highlighted("confirm:no"), wait: 10)
+      expect(in_view?("[data-key='confirm:no']")).to be true
+    end
+
+    it "タップ操作に切り替えたら、まばたきの案内は出さない" do
+      open_camera_scan
+      sound_check
+      calibrate_eyes
+      tap_camera(t("camera.switch_to_tap"))
+      expect(page).to have_css(highlighted(tea.key), wait: 5)
+      expect(page).to have_no_content(t("camera.running_hint"))
+      press
+      expect(page).to have_content(t("confirm_question_html", name: "おちゃ"))
+      expect(page).to have_no_content(t("confirm_blink_hint"))
+    end
+  end
+
   describe "スキャンにカメラを使っている時" do
     def start_camera
       open_camera_scan

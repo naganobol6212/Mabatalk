@@ -62,6 +62,7 @@
           <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
 
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
+            <p class="text-xl font-bold text-stone-900"><%= t(".camera.how_to_select") %></p>
             <p class="text-base text-stone-700"><%= t(".camera.privacy") %></p>
             <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
             <label class="label cursor-pointer gap-2 text-base text-stone-700">
@@ -123,9 +124,14 @@
           </div>
 
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="practice" hidden>
-            <% %w[select cancel done].each do |step| %>
-              <p class="text-xl text-stone-800" data-camera-switch-target="practiceStep" data-step="<%= step %>" hidden><%= t(".camera.practice.#{step}") %></p>
+            <%# 選び方は、いちばん大きい文字で 1 文だけ。補いはその下に小さめに（見るだけでは進まないことが、ひと目で分かるように） %>
+            <% %w[select cancel].each do |step| %>
+              <div class="flex flex-col items-center gap-1" data-camera-switch-target="practiceStep" data-step="<%= step %>" hidden>
+                <p class="text-3xl font-bold text-stone-900 leading-snug"><%= t(".camera.practice.#{step}") %></p>
+                <p class="text-lg text-stone-700"><%= t(".camera.practice.#{step}_sub") %></p>
+              </div>
             <% end %>
+            <p class="text-xl text-stone-800" data-camera-switch-target="practiceStep" data-step="done" hidden><%= t(".camera.practice.done") %></p>
             <% %w[yes timeout].each do |note| %>
               <p class="text-lg font-bold text-amber-800" data-camera-switch-target="practiceNote" data-note="<%= note %>" hidden><%= t(".camera.practice.note.#{note}") %></p>
             <% end %>
@@ -144,6 +150,7 @@
           </div>
 
           <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="running" hidden>
+            <p class="text-2xl font-bold text-stone-900"><%= t(".camera.running_hint") %></p>
             <p class="text-base text-stone-700"><%= t(".camera.running") %></p>
             <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#stopCamera"><%= t(".camera.stop") %></button>
           </div>
@@ -196,6 +203,8 @@
             <p class="text-4xl font-bold text-stone-900 text-center leading-snug">
               <%= t(".confirm_question_html", name: tag.span(data: { scan_target: "pendingName" })) %>
             </p>
+            <%# カメラで選んでいる時だけ出す（タップ・キーの時は出さない。scan_controller の blinkHint） %>
+            <p class="text-2xl font-bold text-stone-800 text-center" data-scan-target="blinkHint" hidden><%= t(".confirm_blink_hint") %></p>
             <div class="grid grid-cols-2 gap-8 w-full p-2">
               <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28"
                    data-scan-target="highlightable" data-key="confirm:no"><%= t(".no") %></div>
