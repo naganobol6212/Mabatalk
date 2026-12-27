@@ -3,6 +3,7 @@ import { FIXED, speechLimitMs } from "../blink/config.js"
 import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
+import * as categorySequencer from "../blink/category_sequencer.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
 import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../blink/sound.js"
 
@@ -30,6 +31,12 @@ import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../bl
 //   画面が隠れた・停止・休止・カメラが止まった・ページを離れる時は、声をすぐ止める（読み終わりの知らせは、回で見分けて捨てる）。
 // 入力源へは、いつも今の画面の世代（scanView の generation）を渡す（キーの入力源は使わない。渡さないと世代の変わり目を知れない）。
 // 50ms の tick（syncClock）は 1 本だけ。カメラ中は、その tick がまばたき判定の見張りにもなる（見張りは tick の時だけ働く）。
+//
+// カテゴリから選ぶ画面（category ターゲットがある時）は、カテゴリ → 項目の 2 段（blink/category_sequencer.js）で動く。
+//   category … カテゴリの段に並ぶ物（data-key は category:<UUID>。「休止」は data-kind="pause"）
+//   item     … 項目の段に並ぶ物。data-category で、どのカテゴリの物かを持つ（「カテゴリへ戻る」は data-kind="back"）
+//   panel の data-stage="category" はカテゴリの段の時（と開始前）だけ、data-category は項目の段でそのカテゴリの時だけ出す。
+//   段を変えてもページは移らない（音・声・カメラ・調整を続けたままにする）。光ったカテゴリの名前も、項目と同じ決まりで読む。
 //
 // カメラとのやりとり。カメラのコントローラとは直接呼び合わず、document まで届くイベントでやりとりする:
 //   受け取る camera-switch:status { status, calibration }
@@ -62,7 +69,7 @@ const IDLE_VIEW = {
 
 export default class extends Controller {
   static targets = [
-    "stage", "item", "highlightable", "panel", "startButton", "stopButton",
+    "stage", "item", "category", "highlightable", "panel", "startButton", "stopButton",
     "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback", "blinkHint",
     "cameraLostNote", "itemSpeechButton", "itemSpeechState"
   ]
@@ -310,8 +317,17 @@ export default class extends Controller {
     // 時間の設定。まばたき入力の設定（調整結果から作る）にも、同じ値を上書きとして使う
     // voice: 光った項目などを読み終わるまで次へ進めない（声が無い・読めない時は、すぐ読み終わりを返すので今までどおり）
     this.timing = { ...timingSettings(this.readSettings()), voice: true }
-    const items = this.itemTargets.map(({ dataset }) => ({ key: dataset.key, kind: dataset.kind }))
-    const created = createScanSession({ items, settings: this.timing, newSubmissionId: () => crypto.randomUUID() })
+    const entry = ({ dataset }) => ({ key: dataset.key, kind: dataset.kind })
+    // カテゴリから選ぶ画面は、カテゴリごとに、その項目（「カテゴリへ戻る」「休止」を含む）を持たせる
+    const byCategory = this.hasCategoryTarget
+    const items = byCategory
+      ? this.categoryTargets.map((category) => (category.dataset.kind
+        ? entry(category)
+        : { key: category.dataset.key, items: this.itemTargets.filter((item) => item.dataset.category === category.dataset.key).map(entry) }))
+      : this.itemTargets.map(entry)
+    const created = createScanSession({
+      items, settings: this.timing, newSubmissionId: () => crypto.randomUUID(), ...(byCategory ? { sequencer: categorySequencer } : {})
+    })
     if (!created.ok) return
     this.session = created.state
     this.keySource = createKeySource(this.timing)
@@ -417,17 +433,24 @@ export default class extends Controller {
     this.apply({ type: "sendResult", now: performance.now(), attempt, outcome: sendOutcome(response) })
   }
 
+  // カテゴリから選ぶ画面の今の段（{ stage, categoryKey }）。開始前・スキャン中でない時と、1 つのカテゴリの画面では null
+  get stage() {
+    const scan = this.session?.scan
+    return scan?.stage ? categorySequencer.scanStage(scan) : null
+  }
+
   render() {
     const view = this.view
     // カメラで選んでいる時（時計の持ち主がまばたき判定）だけ、まばたきの選び方を出す
     const blink = this.blinking
-    const signature = JSON.stringify({ view, announced: this.announced, blink, itemSpeech: this.itemSpeech })
+    const stage = this.stage
+    const signature = JSON.stringify({ view, announced: this.announced, blink, itemSpeech: this.itemSpeech, stage })
     if (signature === this.rendered) return
     this.rendered = signature
 
     for (const panel of this.panelTargets) {
       const setupHidden = this.cameraSetupActive && panel.hasAttribute("data-hide-during-camera-setup")
-      panel.hidden = setupHidden || !panel.dataset.screens.split(" ").includes(view.screen)
+      panel.hidden = setupHidden || !panel.dataset.screens.split(" ").includes(view.screen) || !this.onStage(panel, stage)
     }
     this.startButtonTarget.hidden = view.screen !== "idle" || this.cameraSetupActive
     this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
@@ -470,9 +493,16 @@ export default class extends Controller {
   // 固定表示のヘッダー・下のメニューに隠れない余白は、view 側の scroll-mt / scroll-mb で取っている
   keepInView(view) {
     if (view.screen === "idle") return
-    const panel = this.panelTargets.find((element) => element.dataset.screens === view.screen)
+    const panel = this.panelTargets.find((element) => element.dataset.screens === view.screen && !element.hidden)
     const highlighted = this.highlightableTargets.find((element) => element.dataset.key === view.highlightedKey)
     for (const element of [panel, highlighted]) element?.scrollIntoView({ block: "nearest" })
+  }
+
+  // カテゴリから選ぶ画面で、その panel を今の段で出すか（段の印の無い panel は、いつも出してよい）
+  onStage(panel, stage) {
+    if (panel.dataset.stage === "category") return !stage || stage.stage === "category"
+    if (panel.dataset.category) return stage?.stage === "item" && stage.categoryKey === panel.dataset.category
+    return true
   }
 }
 

@@ -6,7 +6,11 @@ Rails.application.routes.draw do
 
   resources :message_categories, only: %i[index new create edit update destroy] do
     get :copy, on: :member
-    collection { post :reorder }
+    collection do
+      post :reorder
+      # カテゴリから選ぶまばたきスキャン画面（カテゴリ → 項目の 2 段）: GET /message_categories/blink_scan
+      get :blink_scan, to: "category_blink_scans#show"
+    end
     # まばたきスキャン画面: GET /message_categories/:message_category_id/blink_scan
     resource :blink_scan, only: %i[show]
     resources :flow_items, only: %i[index new create edit update destroy] do

@@ -5,6 +5,8 @@ class MessageCategoriesController < ApplicationController
 
   def index
     @message_categories = MessageCategory.for_user(current_user).order(:position)
+    # 「まばたきで選ぶ」は、光らせる定型文が 1 つでもある時だけ出す
+    @blink_scan_available = FlowItem.for_user(current_user).where(message_category_id: @message_categories.unscope(:order).select(:id)).exists?
   end
 
   def new
