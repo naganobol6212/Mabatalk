@@ -71,6 +71,69 @@ ja:
     kana:
       category_name: "文字で伝える"
       stats_item: "文字で伝えた文"
+  # 文字盤（あいうえお表）の画面。共通の文（開始・停止・確認・完了など）は blink_scans.show の物を使う
+  kana_boards:
+    show:
+      title: "文字で伝える"
+      intro: "カメラを使わない時は「タップ・キーで開始」を押します。はじめに「操作」と、あ・か・さ…の行が順番に光ります。伝えたい文字の行が光っている時にスペースキーか Enter キーを押す（または表のあたりをタップする）と、その行の文字が上から順番に光ります。伝えたい文字が光っている時に、同じように押すと 1 文字入ります。濁点・半濁点・小さい文字は、文字を入れたあとに「記号」の「゛」「゜」「小」を選びます。文ができたら「操作」の「伝える」を選びます。"
+      draft_label: "伝えたいこと"
+      draft_empty: "（まだありません）"
+      current_label: "いま光っている所"
+      # 介助者向け。スキャンを止めずに、作りかけの文を空にする
+      clear_draft: "文を消す"
+      clear_question: "全部消しますか？"
+      back_to_categories_list: "カテゴリ一覧へ戻る"
+      # 光る物の名前。label は表に出す名前、speech は光った時に読む名前（漢字を読み違えないよう、ひらがなで書く）
+      names:
+        ops:
+          label: "操作"
+          speech: "そうさ"
+        symbols:
+          label: "記号"
+          speech: "きごう"
+        back:
+          label: "もどる"
+          speech: "もどる"
+        send:
+          label: "伝える"
+          speech: "つたえる"
+        delete:
+          label: "1 文字消す"
+          speech: "いちもじけす"
+        read:
+          label: "読む"
+          speech: "よむ"
+        clear:
+          label: "全部消す"
+          speech: "ぜんぶけす"
+        pause:
+          label: "休止"
+          speech: "きゅうし"
+        dakuten:
+          label: "゛"
+          speech: "だくてん"
+        handakuten:
+          label: "゜"
+          speech: "はんだくてん"
+        small:
+          label: "小"
+          speech: "ちいさく"
+        space:
+          label: "空白"
+          speech: "くうはく"
+        longVowel:
+          label: "ー"
+          speech: "のばす"
+      speech:
+        intro: "伝えたい文字の行が光ったら、目を 1 秒閉じてください"
+        deleted: "%{char} を消しました"
+        cleared: "全部消しました"
+        clear_confirm: "全部消しますか？"
+        rejected:
+          notModifiable: "変えられません"
+          spaceNotAllowed: "ここには空白を入れられません"
+          full: "これ以上は入りません"
+          empty: "文がありません"
   blink_scans:
     show:
       title: "まばたきで選ぶ"
