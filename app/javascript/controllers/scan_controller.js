@@ -1,5 +1,5 @@
 import { Controller } from "@hotwired/stimulus"
-import { FIXED } from "../blink/config.js"
+import { FIXED, speechLimitMs } from "../blink/config.js"
 import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
@@ -15,8 +15,19 @@ import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../bl
 //                      （両方を同じ口に流すと、キーの開眼が続いた区間だけ時計が進み、閉じたままの目でスキャンが進む）
 // どちらの結果も deliver() に渡せば、同じ選択処理（scan_session の switch）に入る。
 //
-// 読み上げ: 「はい」で決まった時（scan_session の announce）に、選んだ定型文の名前を 1 回読む（記録の成否とは別）。
-// 読めない・「聞こえない」と決めた時は、その名前を大きく出す（spokenFallback）。介助者は「もう一度読む」で読み直せる。
+// 読み上げ（声は sound.js の speak。端末の中の日本語の声だけ）:
+//   声の待ち（scanView の voiceHold）が新しくできたら、その文を読み、読み終わったら voiceEnded を返す（読めない時はすぐ返す）。
+//   読み始めたら voiceStarted で上限（speechLimitMs）を伝える。待ちのあいだは次の項目へ進まない（scan_sequencer）。
+//     item    … 光った項目の名前（「休止」「いいえ」「はい」も）
+//     confirm … 「〇〇を伝えますか？」。カメラの時は、開始してから最初の確認だけ、選び方の説明を続けて読む
+//     intro   … カメラで開始した時だけ、「伝えたい項目が光ったら、目を 1 秒閉じてください」（タップ・キーの時は頼まない）
+//   「項目の読み上げ」（介助者のボタン。最初は入。端末に残さない）を切にすると、item と confirm の名前・問いかけは読まない。
+//   決まった時（scan_session の announce）は、入・切に関係なく 1 回読む: 記録できたら「〇〇を伝えました」、
+//   返事が遅い・失敗・届いたか分からない時は「〇〇と伝えています。介助者の方は、画面を見てください」。
+//   読めない・「聞こえない」と決めた時は、その名前を大きく出す（spokenFallback）。「もう一度読む」も同じ決まりの文を読む。
+//   決まった時の声を読んでいる間（上限つき）は、完了表示から先頭へ戻らない（announceStarted / announceEnded。先頭の名前で切らない）。
+//   「項目の読み上げ」の入・切は scan:itemSpeech { on } で知らせ、練習の「練習」「いいえ」「はい」の声にも効かせる。
+//   画面が隠れた・停止・休止・カメラが止まった・ページを離れる時は、声をすぐ止める（読み終わりの知らせは、回で見分けて捨てる）。
 // 入力源へは、いつも今の画面の世代（scanView の generation）を渡す（キーの入力源は使わない。渡さないと世代の変わり目を知れない）。
 // 50ms の tick（syncClock）は 1 本だけ。カメラ中は、その tick がまばたき判定の見張りにもなる（見張りは tick の時だけ働く）。
 //
@@ -53,15 +64,17 @@ export default class extends Controller {
   static targets = [
     "stage", "item", "highlightable", "panel", "startButton", "stopButton",
     "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback", "blinkHint",
-    "cameraLostNote"
+    "cameraLostNote", "itemSpeechButton", "itemSpeechState"
   ]
-  static values = { url: String, settings: Object }
+  static values = { url: String, settings: Object, speech: Object }
   static classes = ["highlight", "waiting"]
 
   connect() {
     this.session = null
     this.camera = { status: "off", calibration: null }
     this.cameraSetupActive = false
+    this.itemSpeech = true
+    this.speechTurn = 0
     this.render()
   }
 
@@ -69,7 +82,7 @@ export default class extends Controller {
   disconnect() {
     this.apply({ type: "stop" })
     this.session = null
-    stopSpeech()
+    this.silence()
   }
 
   start() {
@@ -78,7 +91,9 @@ export default class extends Controller {
     // 読み上げの声の一覧を読んでおく（キー・タップだけで使う時も、選んだ文を読む）
     prepareSpeech()
     if (!this.session) this.prepare()
-    this.apply({ type: "start" })
+    // 選び方の説明は、カメラで開始した時だけ読む（始めの説明と、最初の確認の時）
+    this.explainConfirm = this.blinking
+    this.apply({ type: "start", intro: this.blinking })
     // 押した「開始」ボタンは隠れる。そのあとのキーがスキャン入力になるよう、スキャン領域へフォーカスを移す
     // （フォーカスでページを動かさない。光っている項目を見える所に置くのは keepInView がする）
     if (this.view.screen !== "idle") this.stageTarget.focus({ preventScroll: true })
@@ -105,6 +120,7 @@ export default class extends Controller {
   // カメラでスキャン中に、カメラ・Worker が途中で止まった（camera-switch:lost）
   cameraLost() {
     if (!this.session || ["idle", "halted"].includes(this.view.screen)) return
+    this.silence()
     playSound("alert")
     this.apply({ type: "cameraLost" })
   }
@@ -118,37 +134,106 @@ export default class extends Controller {
   }
 
   suspend() {
-    stopSpeech()
+    this.silence()
     this.apply({ type: "suspend" })
   }
 
-  // 「もう一度読む」。最後に「はい」で決まった定型文を読み直す
-  announceAgain() {
-    if (!this.announced) return
-    this.announced = { ...this.announced, spoken: this.speakAnnounced(this.announced.name) }
+  // 「項目の読み上げ」の入・切（介助者）。切にした時に名前・問いかけを読んでいたら、止めて次へ進める
+  toggleItemSpeech() {
+    this.itemSpeech = !this.itemSpeech
+    // 練習（camera_switch_controller）の「練習」「いいえ」「はい」の声にも効かせる
+    this.dispatch("itemSpeech", { detail: { on: this.itemSpeech } })
+    const hold = this.view.voiceHold
+    if (!this.itemSpeech && hold && ["item", "confirm"].includes(hold.reason)) {
+      this.silence()
+      this.apply({ type: "voiceEnded", id: hold.id })
+    }
+    this.rendered = null
     this.render()
   }
 
-  announce(flowItemKey) {
-    const name = this.itemTargets.find((item) => item.dataset.key === flowItemKey)?.dataset.name ?? ""
-    this.announced = { name, spoken: this.speakAnnounced(name) }
+  // 「もう一度読む」。決まった定型文を、同じ決まりの文で読み直す（記録できたと分かっていれば「伝えました」）
+  announceAgain() {
+    if (!this.announced) return
+    const outcome = this.view.screen === "done" ? "saved" : this.announced.outcome
+    this.announced = { ...this.announced, outcome, spoken: this.speakAnnounced(this.announcement(this.announced.name, outcome)) }
+    this.render()
   }
 
-  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける
-  speakAnnounced(name) {
-    const turn = (this.speechTurn ?? 0) + 1
-    this.speechTurn = turn
-    return speak(name, {
+  announce({ flowItemKey, outcome }) {
+    const name = this.nameOf(flowItemKey)
+    this.announced = { name, outcome, spoken: this.speakAnnounced(this.announcement(name, outcome)) }
+  }
+
+  announcement(name, outcome) {
+    return fill(this.speechText(outcome === "saved" ? "saved" : "unsure"), name)
+  }
+
+  // 読み始めたあとに拒まれた・失敗した時は、大きく出す。前の読み上げの失敗が、あとの読み上げの表示を変えないよう、回で見分ける。
+  // 読んでいる間（上限つき）は、完了表示から先頭へ戻らないよう状態へ伝える（先頭の名前の声で切らない）
+  speakAnnounced(text) {
+    const turn = ++this.speechTurn
+    const spoken = speak(text, {
+      onEnd: () => {
+        if (turn === this.speechTurn) this.apply({ type: "announceEnded" })
+      },
       onFailed: () => {
         if (turn !== this.speechTurn || !this.announced) return
         this.announced = { ...this.announced, spoken: false }
         this.render()
       }
     })
+    if (spoken && this.session) {
+      this.session = stepScanSession(this.session, { type: "announceStarted", now: performance.now(), maxMs: speechLimitMs(text) }).state
+    }
+    return spoken
+  }
+
+  // 声の待ちが新しくできたら読む。読み終わり（読めない時はすぐ）を返して、次へ進めてもらう
+  voice() {
+    const hold = this.view.voiceHold
+    if (!hold || hold.id === this.voicedHold) return
+    this.voicedHold = hold.id
+    const text = this.holdText(hold)
+    const turn = ++this.speechTurn
+    const ended = () => {
+      if (turn === this.speechTurn) this.apply({ type: "voiceEnded", id: hold.id })
+    }
+    if (text && speak(text, { onEnd: ended })) this.apply({ type: "voiceStarted", id: hold.id, maxMs: speechLimitMs(text) })
+    else this.apply({ type: "voiceEnded", id: hold.id })
+  }
+
+  holdText({ reason, key }) {
+    if (reason === "intro") return this.speechText("intro")
+    if (reason === "item") return this.itemSpeech ? this.nameOf(key) : ""
+    const question = this.itemSpeech ? fill(this.speechText("confirm"), this.nameOf(key)) : ""
+    const explain = this.explainConfirm ? this.speechText("explain") : ""
+    this.explainConfirm = false
+    return [question, explain].filter(Boolean).join(" ")
+  }
+
+  nameOf(key) {
+    return this.highlightableTargets.find((element) => element.dataset.key === key)?.dataset.name ?? ""
+  }
+
+  speechText(name) {
+    try {
+      return this.speechValue[name] ?? ""
+    } catch {
+      return ""
+    }
+  }
+
+  // 声を止める。止めた声の読み終わりの知らせは使わない（回を進める）
+  silence() {
+    this.speechTurn += 1
+    stopSpeech()
+    // 止めた読み上げの読み終わりは届かないので、待ちも外す
+    if (this.session) this.session = stepScanSession(this.session, { type: "announceEnded" }).state
   }
 
   visibilityChanged() {
-    if (document.hidden) stopSpeech()
+    if (document.hidden) this.silence()
     this.apply({ type: document.hidden ? "suspend" : "resume" })
   }
 
@@ -216,9 +301,15 @@ export default class extends Controller {
     return this.session ? scanView(this.session) : IDLE_VIEW
   }
 
+  // カメラで選んでいる（時計の持ち主がまばたき判定）
+  get blinking() {
+    return Boolean(this.blinkSource) && this.source === this.blinkSource
+  }
+
   prepare() {
     // 時間の設定。まばたき入力の設定（調整結果から作る）にも、同じ値を上書きとして使う
-    this.timing = timingSettings(this.readSettings())
+    // voice: 光った項目などを読み終わるまで次へ進めない（声が無い・読めない時は、すぐ読み終わりを返すので今までどおり）
+    this.timing = { ...timingSettings(this.readSettings()), voice: true }
     const items = this.itemTargets.map(({ dataset }) => ({ key: dataset.key, kind: dataset.kind }))
     const created = createScanSession({ items, settings: this.timing, newSubmissionId: () => crypto.randomUUID() })
     if (!created.ok) return
@@ -254,17 +345,26 @@ export default class extends Controller {
 
   apply(input) {
     if (!this.session) return
+    const before = this.view.screen
     const stepped = stepScanSession(this.session, input)
     this.session = stepped.state
+    // 休止・止めた時は、読んでいた声をすぐ止める
+    const screen = this.view.screen
+    if (screen !== before && ["paused", "idle"].includes(screen)) this.silence()
     for (const effect of stepped.effects) {
-      if (effect.type === "announce") this.announce(effect.flowItemKey)
+      if (effect.type === "announce") this.announce(effect)
       if (effect.type === "send") this.send(effect)
       if (effect.type === "cancelSend") this.cancelSend?.()
-      if (effect.type === "resetInput") this.source.reset()
+      if (effect.type === "resetInput") {
+        this.source.reset()
+        // やり直すと待ちの番号は 1 から振り直されるので、読んだ待ちの覚えも消す
+        this.voicedHold = null
+      }
     }
     this.syncClock()
     this.render()
     this.notifyTag()
+    this.voice()
   }
 
   // 撮る時の札が変わったら、カメラへ知らせる（カメラ中だけ）。状態を進めた直後に、同期で知らせる
@@ -277,9 +377,9 @@ export default class extends Controller {
     this.dispatch("tag", { detail: tag })
   }
 
-  // 時計（50ms ごとの tick）は、スキャン中と完了表示のあいだだけ回す
+  // 時計（50ms ごとの tick）は、スキャン中・送信中（返事が遅い時の読み上げのため）・完了表示のあいだだけ回す
   syncClock() {
-    const needed = SCANNING_SCREENS.includes(this.view.screen) || this.view.screen === "done"
+    const needed = SCANNING_SCREENS.includes(this.view.screen) || ["sending", "done"].includes(this.view.screen)
     if (needed && !this.clock) this.clock = setInterval(() => this.tick(), TICK_MS)
     if (!needed && this.clock) {
       clearInterval(this.clock)
@@ -320,8 +420,8 @@ export default class extends Controller {
   render() {
     const view = this.view
     // カメラで選んでいる時（時計の持ち主がまばたき判定）だけ、まばたきの選び方を出す
-    const blink = Boolean(this.blinkSource) && this.source === this.blinkSource
-    const signature = JSON.stringify({ view, announced: this.announced, blink })
+    const blink = this.blinking
+    const signature = JSON.stringify({ view, announced: this.announced, blink, itemSpeech: this.itemSpeech })
     if (signature === this.rendered) return
     this.rendered = signature
 
@@ -333,6 +433,8 @@ export default class extends Controller {
     this.cameraLostNoteTarget.hidden = !(view.cameraLost && view.screen === "paused")
     for (const element of this.blinkHintTargets) element.hidden = !blink
     this.stopButtonTarget.hidden = view.screen === "idle" || view.screen === "halted"
+    if (this.hasItemSpeechButtonTarget) this.itemSpeechButtonTarget.setAttribute("aria-pressed", String(this.itemSpeech))
+    for (const element of this.itemSpeechStateTargets) element.hidden = element.dataset.on !== String(this.itemSpeech)
 
     // 待ちの時は、光っている項目を「待ち」の見た目にする（光らせたままにして、どこにいるかは消さない）
     for (const element of this.highlightableTargets) {
@@ -372,4 +474,9 @@ export default class extends Controller {
     const highlighted = this.highlightableTargets.find((element) => element.dataset.key === view.highlightedKey)
     for (const element of [panel, highlighted]) element?.scrollIntoView({ block: "nearest" })
   }
+}
+
+// 読む文の型に名前を入れる（%{name}）
+function fill(template, name) {
+  return template.replaceAll("%{name}", name)
 }

@@ -160,3 +160,65 @@ test("練習がおしまいになったあとは、届いた結果を使わな�
   assert.equal(practice.view().step, "done")
   assert.equal(cam.holds, holds)
 })
+
+// ---- 声（settings.voice）。段階の説明（intro・confirm）と、光る項目の名前を読み終わるまで次へ進めない ----
+const VOICED = { ...SETTINGS, voice: true }
+
+test("声: 選ぶ練習は、説明（intro）を読み終わってから練習の項目を光らせ、その名前の待ち（item）を作る", () => {
+  const practice = createPractice(VOICED)
+  assert.equal(practice.view().highlightedKey, null)
+  assert.deepEqual({ ...practice.hold(), id: 0 }, { id: 0, reason: "intro", key: null })
+  const cam = driver(practice)
+  cam.run(0, 3000, OPEN)
+  assert.equal(practice.view().highlightedKey, null)
+  practice.voiceEnded(practice.hold().id)
+  cam.shot(3050, OPEN)
+  assert.equal(practice.view().highlightedKey, PRACTICE_KEY)
+  assert.equal(practice.hold().reason, "item")
+  assert.equal(practice.hold().key, PRACTICE_KEY)
+})
+
+test("声: 取り消す練習に入ると説明（confirm）の待ち。読み終わってから「いいえ」を光らせる。おしまい（done）になったら待ちは無い", () => {
+  const practice = createPractice(VOICED)
+  const cam = driver(practice)
+  // 待ちは、読み始めた上限（2 秒）で外れる
+  practice.voiceStarted(practice.hold().id, 2000)
+  let t = cam.run(0, 2100, OPEN)
+  practice.voiceEnded(practice.hold().id)
+  t = cam.chooseWhenLit(t + FRAME_MS, PRACTICE_KEY)
+  assert.equal(practice.view().step, "cancel")
+  assert.equal(practice.hold().reason, "confirm")
+  cam.run(t + FRAME_MS, t + 3000, OPEN)
+  assert.equal(practice.view().highlightedKey, null)
+  practice.voiceEnded(practice.hold().id)
+  cam.shot(t + 3050, OPEN)
+  assert.equal(practice.view().highlightedKey, "confirm:no")
+  practice.voiceEnded(practice.hold().id)
+  cam.chooseWhenLit(t + 3100, "confirm:no")
+  assert.equal(practice.view().step, "done")
+  assert.equal(practice.hold(), null)
+})
+
+test("声: 「はい」を選んでやり直す時も、説明（intro）から読む", () => {
+  const practice = createPractice(VOICED)
+  const cam = driver(practice)
+  practice.voiceEnded(practice.hold().id)
+  let t = cam.chooseWhenLit(0, PRACTICE_KEY)
+  practice.voiceEnded(practice.hold().id)
+  cam.shot(t + FRAME_MS, OPEN)
+  for (let i = 0; i < 400 && practice.view().highlightedKey !== "confirm:yes"; i++) {
+    if (practice.hold()) practice.voiceEnded(practice.hold().id)
+    t += FRAME_MS
+    cam.shot(t, OPEN)
+  }
+  t = cam.chooseWhenLit(t + FRAME_MS, "confirm:yes")
+  assert.equal(practice.view().note, "yes")
+  assert.equal(practice.hold().reason, "intro")
+  assert.equal(practice.view().highlightedKey, null)
+})
+
+test("声が無い設定（今まで）では、待ちを作らず、すぐ練習の項目を光らせる", () => {
+  const practice = createPractice(SETTINGS)
+  assert.equal(practice.hold(), null)
+  assert.equal(practice.view().highlightedKey, PRACTICE_KEY)
+})

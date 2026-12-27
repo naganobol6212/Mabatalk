@@ -325,3 +325,175 @@ test("入力の状態オブジェクトを書き換えない", () => {
   assert.equal(highlightedKey(frozen), "a")
   assert.equal(result.state.mode, "scanning")
 })
+
+// ---- 声で読むあいだの待ち（settings.voice。光った項目の名前・確認の問いかけ・始めの説明を読み終わるまで次へ進めない） ----
+const VOICE = { ...DEFAULTS, voice: true }
+
+function voiceDriver(options = {}) {
+  const started = startScan(ITEMS, VOICE, options)
+  assert.equal(started.ok, true)
+  let state = started.state
+  const events = []
+  const apply = (input) => {
+    const result = stepScan(state, input, VOICE)
+    state = result.state
+    events.push(...result.events)
+    return result.events
+  }
+  const d = {
+    events,
+    get state() { return state },
+    get hold() { return state.hold },
+    get highlighted() { return highlightedKey(state) },
+    get mode() { return state.mode },
+    tick(now, eyePhase = "open") { return apply({ type: "tick", now, eyePhase }) },
+    run(from, to, eyePhase = "open") {
+      for (let t = from; t <= to; t += TICK_MS) d.tick(t, eyePhase)
+    },
+    select(now, key) { return apply({ type: "select", now, key }) },
+    started(id, maxMs) { return apply({ type: "voiceStarted", id, maxMs }) },
+    ended(id) { return apply({ type: "voiceEnded", id }) }
+  }
+  return d
+}
+
+test("声: voice が無い（今まで）なら待たない。先頭は 3000ms、次は 2000ms で移る", () => {
+  const d = driver()
+  d.run(0, 2950)
+  assert.equal(d.highlighted, "a")
+  d.tick(3000)
+  assert.equal(d.highlighted, "b")
+})
+
+test("声: 光るたびに待ち（hold）ができる。読み終わり（voiceEnded）が届くまで、2 秒を過ぎても次へ進めない", () => {
+  const d = voiceDriver()
+  const first = d.hold
+  assert.equal(first.reason, "item")
+  d.started(first.id, 8000)
+  d.run(0, 5000)
+  assert.equal(d.highlighted, "a")
+  d.ended(first.id)
+  d.tick(5050)
+  assert.equal(d.highlighted, "b")
+  assert.notEqual(d.hold.id, first.id)
+  assert.equal(d.hold.reason, "item")
+})
+
+test("声: 早く読み終わっても、光る時間は今までの長さ（先頭 3000ms・ほか 2000ms）を下回らない", () => {
+  const d = voiceDriver()
+  d.started(d.hold.id, 8000)
+  d.tick(0)
+  d.ended(d.hold.id)
+  d.run(50, 2950)
+  assert.equal(d.highlighted, "a")
+  d.tick(3000)
+  assert.equal(d.highlighted, "b")
+  d.ended(d.hold.id)
+  d.run(3050, 4950)
+  assert.equal(d.highlighted, "b")
+  d.tick(5000)
+  assert.equal(d.highlighted, "c")
+})
+
+test("声: 読み終わりが届かなくても、上限（voiceStarted の maxMs）で次へ進む。止まり続けない", () => {
+  const d = voiceDriver()
+  d.started(d.hold.id, 4000)
+  d.run(0, 3950)
+  assert.equal(d.highlighted, "a")
+  d.tick(4000)
+  d.tick(4050)
+  assert.equal(d.highlighted, "b")
+})
+
+test("声: 前の読み上げの終わり（古い id）では、今の待ちを外さない", () => {
+  const d = voiceDriver()
+  const first = d.hold.id
+  d.ended(first)
+  d.run(0, 3050)
+  assert.equal(d.highlighted, "b")
+  d.ended(first)
+  d.run(3100, 6000)
+  assert.equal(d.highlighted, "b")
+})
+
+test("声: 待っているあいだも決定は受け付ける（読んでいる最中に選べる）。世代は光る項目の変化では進まない", () => {
+  const d = voiceDriver()
+  const generation = d.state.generation
+  d.tick(0)
+  d.run(50, 1000)
+  assert.equal(d.state.generation, generation)
+  d.select(1050, "a")
+  assert.equal(d.mode, "confirming")
+})
+
+test("声: 確認に入ると問いかけの待ち（confirm）ができ、読み終わってから、開眼を見て「いいえ」を光らせる", () => {
+  const d = voiceDriver()
+  d.ended(d.hold.id)
+  d.select(100, "a")
+  assert.equal(d.hold.reason, "confirm")
+  const question = d.hold.id
+  d.started(question, 8000)
+  d.run(150, 3000)
+  assert.equal(d.highlighted, null)
+  d.ended(question)
+  d.tick(3050)
+  assert.equal(d.highlighted, CONFIRM_NO)
+  assert.equal(d.hold.reason, "item")
+})
+
+test("声: 確認の「いいえ」「はい」も、読み終わるまで次へ移らない", () => {
+  const d = voiceDriver()
+  d.ended(d.hold.id)
+  d.select(100, "a")
+  d.ended(d.hold.id)
+  d.tick(150)
+  assert.equal(d.highlighted, CONFIRM_NO)
+  d.started(d.hold.id, 8000)
+  d.run(200, 4000)
+  assert.equal(d.highlighted, CONFIRM_NO)
+  d.ended(d.hold.id)
+  d.tick(4050)
+  assert.equal(d.highlighted, CONFIRM_YES)
+})
+
+test("声: 始めの説明（intro）は、何も光らせずに読み、読み終わってから先頭を光らせる（そこから先頭の 3000ms）", () => {
+  const d = voiceDriver({ intro: true })
+  assert.equal(d.highlighted, null)
+  assert.equal(d.hold.reason, "intro")
+  d.started(d.hold.id, 8000)
+  d.run(0, 5000)
+  assert.equal(d.highlighted, null)
+  d.ended(d.hold.id)
+  d.tick(5050)
+  assert.equal(d.highlighted, "a")
+  assert.deepEqual(d.events.filter((e) => e.type === "highlight"), [{ type: "highlight", key: "a" }])
+  d.ended(d.hold.id)
+  d.run(5100, 8000)
+  assert.equal(d.highlighted, "a")
+  d.tick(8050)
+  assert.equal(d.highlighted, "b")
+})
+
+test("声: 始めの説明のあいだの決定（何も光っていない）は何もしない", () => {
+  const d = voiceDriver({ intro: true })
+  d.select(100, "a")
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.highlighted, null)
+})
+
+test("声: voice が無い時は、始めの説明を頼まれても待たずに先頭から光らせる", () => {
+  const started = startScan(ITEMS, DEFAULTS, { intro: true })
+  assert.equal(highlightedKey(started.state), "a")
+  assert.equal(started.state.hold, null)
+})
+
+test("声: 休止に入ると待ちは消える。休止から戻ると先頭の待ちができる", () => {
+  const d = voiceDriver()
+  d.ended(d.hold.id)
+  d.select(100, "pause")
+  assert.equal(d.mode, "paused")
+  assert.equal(d.hold, null)
+  d.select(200, "a")
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.hold.reason, "item")
+})

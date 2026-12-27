@@ -50,8 +50,24 @@ export const FIXED = Object.freeze({
   // 直前のフレームから、顔の中心が「顔の大きさ × 0.5」より大きく動くか、
   // 顔の大きさが 1.3 倍（または 1/1.3）を超えて変わったら、別の顔に切り替わった疑いとみなす。
   faceShiftRatio: 0.5,
-  faceSizeRatio: 1.3
+  faceSizeRatio: 1.3,
+  // 声で読むあいだ次へ進めない時の上限（読み終わりの知らせが届かない端末で止まり続けないため）。
+  // 文の長さから決める: speechBaseMs + 1 文字あたり speechPerCharMs、ただし speechMaxMs まで（speechLimitMs）。
+  // 日本語の読み上げはふつう 1 秒に 6〜8 文字なので、1 文字 250ms は 2 倍近いゆとり。仮の値で、iPad で決め直す
+  speechBaseMs: 2000,
+  speechPerCharMs: 250,
+  speechMaxMs: 12000,
+  // 読み上げを止めた（cancel）すぐあとに読むと無視される端末（iPad の Safari）があるので、少し空けてから読む
+  speechAfterCancelMs: 100,
+  // 「はい」で決めてから、記録できた返事をこれだけ待つ。届かなければ「〇〇と伝えています。…」と読む
+  announceWaitMs: 2000
 })
+
+// 声で読む文の、待つ上限（FIXED.speech*）
+export function speechLimitMs(text) {
+  const length = typeof text === "string" ? [...text].length : 0
+  return Math.min(FIXED.speechBaseMs + FIXED.speechPerCharMs * length, FIXED.speechMaxMs)
+}
 
 export const THRESHOLD_RULES = Object.freeze({
   closeRatio: 0.6,

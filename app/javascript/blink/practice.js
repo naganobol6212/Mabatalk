@@ -14,6 +14,12 @@
 //   tick(now)        … 50ms ごと。結果が届かない時の見張りにもなる
 // frame・tick は { holdReached }（保持時間に届いた＝合図の音を鳴らす所）を返す。
 // 休止にはしない（練習の項目は 1 つだけなので、ふつうの決まりだとすぐ休止になる）。
+//
+// 声（settings.voice の時。scan_sequencer の「声で読むあいだの待ち」と同じ）:
+//   hold()            … 今の待ち { id, reason, key } か null。reason: intro（選ぶ練習の説明）/ confirm（取り消す練習の説明）/
+//                       item（光った項目の名前。key は練習の項目・「いいえ」・「はい」）。おしまい（done）のあとは null
+//   voiceStarted(id, maxMs) / voiceEnded(id) … その待ちの声を読み始めた・読み終わった（読めない時はすぐ voiceEnded）
+//   選ぶ練習（最初・「はい」を選んでやり直す時）は、説明を読み終わってから練習の項目を光らせる
 
 import { createBlinkSource } from "./blink_source.js"
 import { highlightedKey, startScan, stepScan } from "./scan_sequencer.js"
@@ -24,7 +30,8 @@ const ITEMS = Object.freeze([Object.freeze({ key: PRACTICE_KEY })])
 export function createPractice(settings) {
   const scanSettings = { ...settings, autoPauseRounds: Infinity }
   const source = createBlinkSource(settings)
-  let scan = startScan(ITEMS, scanSettings).state
+  const begin = () => startScan(ITEMS, scanSettings, { intro: true }).state
+  let scan = begin()
   let step = "select"
   let note = null
   let eyePhase = "noface"
@@ -50,7 +57,7 @@ export function createPractice(settings) {
         note = output.reason === "no" ? null : "timeout"
       } else if (output.type === "confirmed") {
         // 「はい」を選んだ。選ぶ練習からやり直す（前の閉眼を持ち越さない）
-        scan = startScan(ITEMS, scanSettings).state
+        scan = begin()
         source.reset()
         eyePhase = "noface"
         step = "select"
@@ -65,6 +72,17 @@ export function createPractice(settings) {
     tag: () => source.tag(scan.generation, highlightedKey(scan)),
     frame: (now, frame) => (step === "done" ? idle : apply(source.frame(now, frame, scan.generation))),
     tick: (now) => (step === "done" ? idle : apply(source.tick(now, scan.generation))),
-    view: () => ({ step, note, highlightedKey: step === "done" ? null : highlightedKey(scan), eyePhase })
+    view: () => ({ step, note, highlightedKey: step === "done" ? null : highlightedKey(scan), eyePhase }),
+    hold: () => {
+      if (step === "done" || !scan.hold) return null
+      const key = scan.hold.reason === "item" ? highlightedKey(scan) : scan.hold.reason === "confirm" ? scan.pendingKey : null
+      return { id: scan.hold.id, reason: scan.hold.reason, key }
+    },
+    voiceStarted: (id, maxMs) => {
+      scan = stepScan(scan, { type: "voiceStarted", id, maxMs }, scanSettings).state
+    },
+    voiceEnded: (id) => {
+      scan = stepScan(scan, { type: "voiceEnded", id }, scanSettings).state
+    }
   }
 }
