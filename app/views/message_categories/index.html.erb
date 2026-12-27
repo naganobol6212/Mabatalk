@@ -7,6 +7,17 @@
 <main class="relative min-h-screen w-full bg-stone-200 pb-24">
   <div class="flex flex-col items-center px-4 pt-6 w-full max-w-md md:max-w-4xl mx-auto">
 
+    <!-- まばたきで選ぶ（カテゴリ → 項目の順に選ぶスキャン画面。定型文の画面のボタンと同じ見た目。
+         カメラやキーの準備があるので、Turbo を使わずページを読み込み直して入る） -->
+    <% if @blink_scan_available %>
+      <%= link_to blink_scan_message_categories_path,
+          data: { turbo: false },
+          class: "btn btn-lg w-full mb-4 rounded-xl bg-white text-amber-700 border-amber-200 shadow-sm hover:bg-amber-50" do %>
+        <span class="material-symbols-outlined" aria-hidden="true">visibility</span>
+        <%= t(".blink_scan") %>
+      <% end %>
+    <% end %>
+
     <!-- カテゴリ一覧 -->
     <%# TODO: 並び替えUIは一時的に非表示。system カテゴリを含む全体並び替えが
         設計できた時点で reorder コントローラーを復活させる。

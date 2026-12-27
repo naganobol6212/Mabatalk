@@ -30,9 +30,14 @@ class BlinkScansController < ApplicationController
     # スキャンの順番がぶれないよう、同じ position の時は id の順に固定する
     @flow_items = @message_category.flow_items.for_user(current_user).order(:position, :id).load
     @too_many_items = @flow_items.size > ITEM_NOTICE_THRESHOLD
+    keep_url_private
+  end
 
-    # 出た先の画面（GA がある）に「前にいたページ」としてこの URL を渡さない・ブラウザに残さない。
-    # 付くのは、この画面を表示できた時の応答だけ（カテゴリが見つからない 404 など、例外の応答には付かない）
+  private
+
+  # 出た先の画面（GA がある）に「前にいたページ」としてこの URL を渡さない・ブラウザに残さない。
+  # 付くのは、この画面を表示できた時の応答だけ（カテゴリが見つからない 404 など、例外の応答には付かない）
+  def keep_url_private
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
   end

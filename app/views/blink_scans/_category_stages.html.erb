@@ -1,0 +1,46 @@
+<%# カテゴリから選ぶ画面の、光らせる物（カテゴリ → 項目の 2 段。blink/category_sequencer.js）。
+    categories: [[MessageCategory, [FlowItem, ...]], ...]（定型文が 1 つ以上あるカテゴリだけ）。
+    カテゴリの段（data-stage="category"）と、カテゴリごとの項目の段（data-category）を、どちらも最初から置いておき、
+    今の段だけを出す（scan_controller の render）。段を変える時にページを移らない（音・声・カメラを続けたままにする）。
+    key はカテゴリが category:<UUID>、定型文がその UUID。「カテゴリへ戻る」「休止」は段ごとに別の key にする（光る所を 1 つにする） %>
+<div class="grid grid-cols-2 md:grid-cols-3 gap-6 w-full p-2" data-scan-target="panel" data-screens="idle scanning" data-stage="category">
+  <% categories.each do |category, _items| %>
+    <div class="bg-white rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
+         data-scan-target="category highlightable" data-key="category:<%= category.key %>" data-name="<%= category.name %>">
+      <span class="material-symbols-outlined !text-[52px] <%= icon_color_class(category.icon_color) %>"><%= category.icon %></span>
+      <span class="text-3xl font-bold text-stone-900 leading-tight line-clamp-2"><%= category.name %></span>
+    </div>
+  <% end %>
+  <div class="bg-stone-100 rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
+       data-scan-target="category highlightable" data-key="scan:pause" data-kind="pause" data-name="<%= t("blink_scans.show.pause_item") %>">
+    <span class="material-symbols-outlined !text-[52px] text-stone-500">pause_circle</span>
+    <span class="text-3xl font-bold text-stone-900 leading-tight"><%= t("blink_scans.show.pause_item") %></span>
+  </div>
+</div>
+
+<% categories.each do |category, items| %>
+  <% category_key = "category:#{category.key}" %>
+  <div class="w-full flex flex-col items-center gap-4" data-scan-target="panel" data-screens="scanning" data-category="<%= category_key %>" hidden>
+    <%# 今どのカテゴリの中にいるか（介助者・本人が見る） %>
+    <p class="text-2xl font-bold text-stone-800"><%= category.name %></p>
+    <div class="grid grid-cols-2 md:grid-cols-3 gap-6 w-full p-2">
+      <% items.each do |item| %>
+        <div class="bg-white rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
+             data-scan-target="item highlightable" data-category="<%= category_key %>" data-key="<%= item.key %>" data-name="<%= item.name %>">
+          <span class="material-symbols-outlined !text-[52px] <%= icon_color_class(item.icon_color) %>"><%= item.icon %></span>
+          <span class="text-3xl font-bold text-stone-900 leading-tight line-clamp-2"><%= item.name %></span>
+        </div>
+      <% end %>
+      <div class="bg-stone-100 rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
+           data-scan-target="item highlightable" data-category="<%= category_key %>" data-key="scan:back:<%= category.key %>" data-kind="back" data-name="<%= t("blink_scans.show.back_to_categories") %>">
+        <span class="material-symbols-outlined !text-[52px] text-stone-500">undo</span>
+        <span class="text-3xl font-bold text-stone-900 leading-tight"><%= t("blink_scans.show.back_to_categories") %></span>
+      </div>
+      <div class="bg-stone-100 rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
+           data-scan-target="item highlightable" data-category="<%= category_key %>" data-key="scan:pause:<%= category.key %>" data-kind="pause" data-name="<%= t("blink_scans.show.pause_item") %>">
+        <span class="material-symbols-outlined !text-[52px] text-stone-500">pause_circle</span>
+        <span class="text-3xl font-bold text-stone-900 leading-tight"><%= t("blink_scans.show.pause_item") %></span>
+      </div>
+    </div>
+  </div>
+<% end %>
