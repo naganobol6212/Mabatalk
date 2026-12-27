@@ -21,12 +21,12 @@ RSpec.describe "文字盤（あいうえお表）の画面", type: :request do
     expect(page.at_css("button[data-action~='scan#start']")).to be_present
   end
 
-  it "始める前の説明は、カメラの欄がまだ無い画面に合わせ、カメラの話から始めない" do
+  it "始める前の説明は、タップ・キーとまばたき（下の「音を確かめて開始」）の両方の始め方を書く。カメラの準備中は出さない" do
     get kana_board_path
 
-    intro = page.at_css("[data-scan-target~='panel'][data-screens='idle']").text
-    expect(intro).to start_with("「#{I18n.t('blink_scans.show.start')}」")
-    expect(intro).not_to include("カメラ")
+    intro = page.at_css("[data-scan-target~='panel'][data-screens='idle']")
+    expect(intro.text).to include("「#{I18n.t('blink_scans.show.start')}」", "「#{I18n.t('blink_scans.show.camera.sound_check')}」")
+    expect(intro).to have_attribute("data-hide-during-camera-setup")
   end
 
   it "40 文字に届いた時の知らせ（画面）を置き、ふだんは隠しておく" do
@@ -60,9 +60,44 @@ RSpec.describe "文字盤（あいうえお表）の画面", type: :request do
     expect(page.at_css("[data-controller~='scan']")["data-scan-signed-in-value"]).to eq("true")
   end
 
-  it "カメラの欄はまだ置かない（タップ・キーで動く所まで）" do
-    get kana_board_path
-    expect(page.at_css("[data-controller~='camera-switch']")).to be_nil
+  describe "カメラの欄（まばたき入力）" do
+    def camera
+      page.at_css("[data-controller~='camera-switch']")
+    end
+
+    it "まばたきスキャン画面と同じカメラの欄を、表の下に置く。選び方・スキャン中の案内・映像と文の扱いは文字盤の文" do
+      get kana_board_path
+
+      expect(camera).to be_present
+      expect(camera["data-camera-switch-worker-url-value"]).to include("face_worker")
+      expect(camera.text).to include(I18n.t("kana_boards.show.camera.how_to_select"), I18n.t("kana_boards.show.camera.running_hint"),
+                                     I18n.t("kana_boards.show.camera.privacy"), I18n.t("blink_scans.show.camera.sound_check"),
+                                     I18n.t("blink_scans.show.camera.practice.start_scan"), I18n.t("blink_scans.show.camera.switch_to_tap"))
+      expect(camera.text).not_to include(I18n.t("blink_scans.show.camera.how_to_select"))
+      order = page.css("[data-scan-target~='board'], [data-controller~='camera-switch']").map { |element| element["data-controller"] || "board" }
+      expect(order).to eq([ "board", "camera-switch" ])
+    end
+
+    it "カメラの準備（音の確認〜練習）の間は、表を隠してカメラの欄を上に寄せる" do
+      get kana_board_path
+      expect(page.at_css("[data-scan-target~='board']")).to have_attribute("data-hide-during-camera-setup")
+    end
+
+    it "スキャンはカメラのイベントを受け、カメラはスキャンの札（scan:tag）を受ける" do
+      get kana_board_path
+      actions = page.at_css("[data-controller~='scan']")["data-action"]
+      %w[status frame start stop setup lost].each { |name| expect(actions).to include("camera-switch:#{name}@document->scan#") }
+      expect(camera["data-action"]).to include("scan:tag@document->camera-switch#tagged", "scan:stopped@document->camera-switch#scanStopped")
+    end
+
+    it "カメラで始めた時の読み上げ・確認の案内・待ちの理由を置く" do
+      get kana_board_path
+      speech = JSON.parse(page.at_css("[data-controller~='scan']")["data-scan-speech-value"])
+      expect(speech["intro"]).to eq(I18n.t("kana_boards.show.speech.intro"))
+      expect(page.at_css("[data-scan-target~='blinkHint']")).to be_present
+      reasons = page.css("[data-scan-target~='waitReason']").map { |element| element["data-reason"] }
+      expect(reasons).to eq(%w[camera noface eyes stalled])
+    end
   end
 
   it "URL を外に渡さない・残さない（Referrer-Policy: no-referrer・Cache-Control: no-store）・report-only の CSP" do

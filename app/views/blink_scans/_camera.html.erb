@@ -1,0 +1,134 @@
+<%# まばたき入力のカメラの欄（camera_switch_controller）。まばたきスキャン画面（blink_scans/show）と文字盤（kana_boards/show）で使う。
+    スキャン（外側の scan）の中に置くが、呼び合わずイベントだけでやりとりする。文言は blink_scans.show.camera の物を使い、
+    画面ごとに違う所（選び方の案内・スキャン中の案内・映像と文の扱い）だけを locals で受け取る。
+    Worker・WASM・モデルの場所は data 属性で渡す。時間の設定は data-camera-switch-settings-value で上書きできる（system spec 用） %>
+<% ct = ->(key, **options) { t("blink_scans.show.#{key}", **options) } %>
+<section class="w-full rounded-2xl bg-white p-4 flex flex-col items-center gap-4 text-center"
+                 aria-label="<%= ct.call("camera.heading") %>"
+                 data-controller="camera-switch"
+                 data-camera-switch-worker-url-value="<%= asset_path("face_worker.js") %>"
+                 data-camera-switch-wasm-base-value="/mediapipe/tasks-vision/1.2.3/wasm"
+                 data-camera-switch-model-url-value="/mediapipe/models/face_landmarker-float16-1.task"
+                 data-camera-switch-speech-trial-value="<%= ct.call("camera.speech_trial") %>"
+                 data-camera-switch-speech-value="<%= {
+                   open: ct.call("camera.calibration.open"), closed: ct.call("camera.calibration.closed"), calibrationDone: ct.call("camera.speech.calibration_done"),
+                   select: "#{ct.call("camera.practice.select")}。#{ct.call("camera.practice.select_sub")}",
+                   cancel: "#{ct.call("camera.practice.cancel")}。#{ct.call("camera.practice.cancel_sub")}",
+                   done: ct.call("camera.practice.done"), yesNote: ct.call("camera.practice.note.yes"), timeoutNote: ct.call("camera.practice.note.timeout"),
+                   item: ct.call("camera.practice.item"), no: ct.call("no"), yes: ct.call("yes")
+                 }.to_json %>"
+                 data-camera-switch-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
+                 data-action="scan:tag@document->camera-switch#tagged scan:stopped@document->camera-switch#scanStopped scan:itemSpeech@document->camera-switch#itemSpeechChanged visibilitychange@document->camera-switch#visibilityChanged pagehide@window->camera-switch#pageHidden pageshow@window->camera-switch#pageShown">
+          <%# 小窓。左右の反転は見た目（CSS）だけ。映像は保存も送信もしない %>
+          <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
+            <p class="text-xl font-bold text-stone-900"><%= how_to_select %></p>
+            <p class="text-base text-stone-700"><%= privacy %></p>
+            <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundCheck"><%= ct.call("camera.sound_check") %></button>
+            <label class="label cursor-pointer gap-2 text-base text-stone-700">
+              <input type="checkbox" class="checkbox" data-camera-switch-target="keepCalibration" checked>
+              <%= ct.call("camera.keep_calibration") %>
+            </label>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="sound" hidden>
+            <p class="text-2xl font-bold text-stone-900"><%= ct.call("camera.sound_question") %></p>
+            <div class="flex flex-wrap justify-center gap-4">
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundDone"><%= ct.call("camera.sound_yes") %></button>
+              <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#soundNotHeard"><%= ct.call("camera.sound_no") %></button>
+            </div>
+            <div class="flex flex-col items-center gap-3" data-camera-switch-target="soundHelp" hidden>
+              <p class="text-base text-stone-800"><%= ct.call("camera.sound_help") %></p>
+              <div class="flex flex-wrap justify-center gap-4">
+                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundAgain"><%= ct.call("camera.sound_again") %></button>
+                <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#soundSkip"><%= ct.call("camera.sound_skip") %></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-3" role="status" data-camera-switch-target="panel" data-steps="loading" hidden>
+            <span class="loading loading-spinner loading-lg text-amber-700"></span>
+            <p class="text-xl text-stone-800"><%= ct.call("camera.loading") %></p>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="previous" hidden>
+            <p class="text-2xl font-bold text-stone-900">
+              <%= ct.call("camera.previous_question_html", time: tag.span(data: { camera_switch_target: "previousTime" })) %>
+            </p>
+            <p class="text-base text-stone-700"><%= ct.call("camera.previous_help") %></p>
+            <div class="flex flex-wrap justify-center gap-4">
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#usePrevious"><%= ct.call("camera.previous_use") %></button>
+              <button type="button" class="btn btn-lg text-xl" data-action="camera-switch#recalibrate"><%= ct.call("camera.previous_redo") %></button>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="calibrate" hidden>
+            <p class="text-base text-stone-700" data-camera-switch-target="staleNote" hidden><%= ct.call("camera.calibration.stale") %></p>
+            <div class="flex flex-col items-center gap-4" data-camera-switch-target="calibrationStep" data-phase="intro" hidden>
+              <p class="text-xl text-stone-800"><%= ct.call("camera.calibration.intro") %></p>
+              <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startCalibration"><%= ct.call("camera.calibration.start") %></button>
+            </div>
+            <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="open" hidden><%= ct.call("camera.calibration.open") %></p>
+            <p class="text-3xl font-bold text-stone-900" data-camera-switch-target="calibrationStep" data-phase="closed" hidden><%= ct.call("camera.calibration.closed") %></p>
+            <div class="flex flex-col items-center gap-4" role="alert" data-camera-switch-target="calibrationStep" data-phase="failed" hidden>
+              <% %w[insufficientFrames contrast].each do |reason| %>
+                <p class="text-xl text-stone-800" data-camera-switch-target="calibrationError" data-reason="<%= reason %>" hidden><%= ct.call("camera.calibration.failed.#{reason.underscore}") %></p>
+              <% end %>
+              <div class="flex flex-wrap justify-center gap-4">
+                <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startCalibration"><%= ct.call("camera.calibration.retry") %></button>
+                <% %w[right left].each do |eye| %>
+                  <button type="button" class="btn btn-lg text-xl" data-camera-switch-target="suggestedEye" data-action="camera-switch#useSuggestedEye" data-camera-switch-eye-param="<%= eye %>" hidden><%= ct.call("camera.calibration.use_eye.#{eye}") %></button>
+                <% end %>
+              </div>
+            </div>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="practice" hidden>
+            <%# 選び方は、いちばん大きい文字で 1 文だけ。補いはその下に小さめに（見るだけでは進まないことが、ひと目で分かるように） %>
+            <% %w[select cancel].each do |step| %>
+              <div class="flex flex-col items-center gap-1" data-camera-switch-target="practiceStep" data-step="<%= step %>" hidden>
+                <p class="text-3xl font-bold text-stone-900 leading-snug"><%= ct.call("camera.practice.#{step}") %></p>
+                <p class="text-lg text-stone-700"><%= ct.call("camera.practice.#{step}_sub") %></p>
+              </div>
+            <% end %>
+            <p class="text-xl text-stone-800" data-camera-switch-target="practiceStep" data-step="done" hidden><%= ct.call("camera.practice.done") %></p>
+            <% %w[yes timeout].each do |note| %>
+              <p class="text-lg font-bold text-amber-800" data-camera-switch-target="practiceNote" data-note="<%= note %>" hidden><%= ct.call("camera.practice.note.#{note}") %></p>
+            <% end %>
+            <div class="grid grid-cols-2 gap-6 w-full max-w-md p-2">
+              <div class="col-span-2 bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-3xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="practice:item" data-steps="select" hidden><%= ct.call("camera.practice.item") %></div>
+              <div class="bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-4xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="confirm:no" data-steps="cancel" hidden><%= ct.call("no") %></div>
+              <div class="bg-stone-100 rounded-2xl min-h-32 flex justify-center items-center text-4xl font-bold text-stone-900 transition-transform"
+                   data-camera-switch-target="practiceItem" data-practice-key="confirm:yes" data-steps="cancel" hidden><%= ct.call("yes") %></div>
+            </div>
+            <%# 練習中の目の様子の手がかり（ポンが鳴らない＝まだ受け付けていない、を伝える） %>
+            <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="noface" hidden><%= ct.call("wait.noface") %></p>
+            <p class="text-lg text-stone-800" data-camera-switch-target="practiceHint" data-phases="arming rest refractory" hidden><%= ct.call("camera.practice.hint_wait") %></p>
+            <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#startScan"><%= ct.call("camera.practice.start_scan") %></button>
+          </div>
+
+          <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="running" hidden>
+            <p class="text-2xl font-bold text-stone-900"><%= running_hint %></p>
+            <p class="text-base text-stone-700"><%= ct.call("camera.running") %></p>
+            <button type="button" class="btn btn-lg text-lg" data-action="camera-switch#stopCamera"><%= ct.call("camera.stop") %></button>
+          </div>
+
+          <%# 音の確認から使っている間まで、介助者はいつでもタップ操作に切り替えられる（カメラは止まり、タップ・キーのスキャンが始まる） %>
+          <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="panel" data-steps="sound loading previous calibrate practice running" data-action="camera-switch#switchToTap" hidden><%= ct.call("camera.switch_to_tap") %></button>
+
+          <div class="w-full flex flex-col items-center gap-3" data-camera-switch-target="panel" data-steps="off" hidden>
+            <% %w[stopped tap unsupported denied nocamera loadFailed ended lost].each do |reason| %>
+              <p class="text-xl text-stone-800" role="status" data-camera-switch-target="offReason" data-reason="<%= reason %>" hidden><%= ct.call("camera.off.#{reason.underscore}") %></p>
+            <% end %>
+            <button type="button" class="btn btn-lg text-lg" data-camera-switch-target="restartButton" data-action="camera-switch#restart"><%= ct.call("camera.restart") %></button>
+          </div>
+
+          <%# 調整値はこの端末にだけ残る。消すのはこのキーだけ（ほかのサイトのデータには触らない） %>
+          <div class="flex flex-col items-center gap-1" data-camera-switch-target="panel" data-steps="ready previous calibrate off" hidden>
+            <button type="button" class="btn btn-ghost text-base" data-action="camera-switch#clearSaved"><%= ct.call("camera.clear") %></button>
+            <p class="text-base text-stone-700" role="status" data-camera-switch-target="cleared" hidden><%= ct.call("camera.cleared") %></p>
+          </div>
+        </section>
