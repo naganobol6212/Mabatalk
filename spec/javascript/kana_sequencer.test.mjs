@@ -277,6 +277,14 @@ test("伝える: 確認に入り、「はい」で文ごと確定して止まる
   assert.equal(d.text, "みず", "送り終わるまで文は残す（空にするのは呼び出し側が次を始める時）")
 })
 
+test("伝える: 文の終わりの空白は、確定で送る文から落とす（画面の文はそのまま。サーバーも同じ決まり）", () => {
+  const d = driver({ text: `みず${SPACE}` })
+  d.type(OPS, "kana:op:send")
+  d.pick(CONFIRM_YES)
+  assert.deepEqual(d.last("confirmed"), { type: "confirmed", key: OP_SEND, text: "みず" })
+  assert.equal(d.text, `みず${SPACE}`)
+})
+
 test("伝える: 「いいえ」でも時間切れでも、文は残して 1 段目の先頭へ戻る", () => {
   const no = driver({ text: "みず" })
   no.type(OPS, "kana:op:send")

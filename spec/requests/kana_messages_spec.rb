@@ -107,6 +107,56 @@ RSpec.describe "KanaMessages", type: :request do
       end
     end
 
+    it "文の終わりの空白は落として保存する（画面も送る前に落とす。同じ決まり）" do
+      post_kana("みず　", sid)
+      expect(response).to have_http_status(:created)
+      expect(response.parsed_body).to eq("name" => "みず", "saved_to_history" => true)
+      expect(user.message_logs.last.flow_item_name).to eq("みず")
+    end
+
+    it "終わりの空白だけが違う送り直しは、同じ文として 200（保存済み）" do
+      post_kana("みず", sid)
+      expect { post_kana("みず　", sid) }.not_to change(MessageLog, :count)
+      expect(response).to have_http_status(:ok)
+    end
+
+    # 2 つの送信がほぼ同時に届いた時の並びを作る（message_logs_spec.rb と同じ作り）:
+    # こちらが「この送信ID の記録はまだ無い」と確かめた直後に、もう一方が先に保存する。
+    describe "同じ送信が同時に 2 回届いた時" do
+      def other_request_saves_first(text)
+        raced = false
+        allow_any_instance_of(MessageLog.const_get(:ActiveRecord_Associations_CollectionProxy))
+          .to receive(:find_by).and_wrap_original do |original, *args|
+            found = original.call(*args)
+            unless raced
+              MessageLog.insert!({ user_id: user.id, kind: MessageLog.kinds[:kana], flow_item_name: text, submission_id: sid })
+            end
+            raced = true
+            found
+          end
+      end
+
+      it "モデルの検査が気づいたら、同じ文なら先の記録を 200 で返し、記録は 1 件だけ" do
+        other_request_saves_first("みず")
+        expect { post_kana("みず", sid) }.to change(MessageLog, :count).by(1)
+        expect(response).to have_http_status(:ok)
+        expect(response.parsed_body).to eq("name" => "みず", "saved_to_history" => true, "already_saved" => true)
+      end
+
+      it "モデルの検査もすり抜けたら DB の一意制約が止め、同じ文なら 200" do
+        other_request_saves_first("みず")
+        allow_any_instance_of(MessageLog).to receive(:valid?).and_return(true)
+        expect { post_kana("みず", sid) }.to change(MessageLog, :count).by(1)
+        expect(response).to have_http_status(:ok)
+      end
+
+      it "先に保存されたのが別の文なら 409" do
+        other_request_saves_first("おちゃ")
+        expect { post_kana("みず", sid) }.to change(MessageLog, :count).by(1)
+        expect(response).to have_http_status(:conflict)
+      end
+    end
+
     it "送った文は、サーバーのログに残らない（パラメーターを伏せる）" do
       filter = ActiveSupport::ParameterFilter.new(Rails.application.config.filter_parameters)
       expect(filter.filter("kana_text" => "みず")).to eq("kana_text" => "[FILTERED]")

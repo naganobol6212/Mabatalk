@@ -21,6 +21,20 @@ RSpec.describe "Analytics", type: :request do
         end
       end
 
+      context "直近 30 日の記録と「AI で振り返る」" do
+        it "文字盤の記録だけの時は、ボタンを出さない（AI の振り返りには文字盤の記録を使わないため）" do
+          user.message_logs.create!(kind: :kana, flow_item_name: "みず")
+          get analytics_path
+          expect(response.body).not_to include(I18n.t("ai_summary.generate"))
+        end
+
+        it "定型文の記録があれば、ボタンを出す" do
+          create(:message_log, user: user)
+          get analytics_path
+          expect(response.body).to include(I18n.t("ai_summary.generate"))
+        end
+      end
+
       context "params[:month] に正しい値を渡した場合" do
         it "指定月で集計される" do
           allow(LogStatsService).to receive(:call).and_return({ chart_data: [], detail_data: {} })

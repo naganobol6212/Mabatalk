@@ -41,13 +41,19 @@
 //   { type: "read", text }                           「読む」を選んだ
 //   { type: "confirmStarted", key } / { type: "confirmCancelled", reason } / { type: "paused", reason } / { type: "resumed" }
 //                                                    scan_sequencer と同じ
-//   { type: "confirmed", key: OP_SEND, text }        「伝える」を「はい」で確定した（止まる。送信や読み上げは呼び出し側）
+//   { type: "confirmed", key: OP_SEND, text }        「伝える」を「はい」で確定した（止まる。送信や読み上げは呼び出し側。text は終わりの空白を落とした文）
 // 「全部消す」の「はい」は confirmed にせず、edited（clear）を出して 1 段目へ戻る。
 
 import * as single from "./scan_sequencer.js"
-import { BACK, GROUPS, MAX_LENGTH, appendCell, clearText, deleteLast, groupOf, isValidText, textLength } from "./kana_table.js"
+import { BACK, GROUPS, MAX_LENGTH, SPACE, appendCell, clearText, deleteLast, groupOf, isValidText, textLength } from "./kana_table.js"
 
 export const OP_SEND = "kana:op:send"
+
+// 送る文の終わりの空白は落とす（画面では見えないため。サーバーの KanaText.normalize と同じ決まり）
+const TRAILING_SPACES = new RegExp(`${SPACE}+$`, "u")
+function trimEnd(text) {
+  return text.replace(TRAILING_SPACES, "")
+}
 export const OP_CLEAR = "kana:op:clear"
 export const CELL_IDLE_ROUNDS = 2
 
@@ -129,7 +135,7 @@ function onInner(state, input, settings, events) {
     }
     if (event.type === "confirmed") {
       if (event.key === OP_CLEAR) return applyEdit(next, settings, events, clearText(next.text), OP_CLEAR)
-      events.push({ type: "confirmed", key: event.key, text: next.text })
+      events.push({ type: "confirmed", key: event.key, text: trimEnd(next.text) })
       continue
     }
     events.push(event)
