@@ -505,3 +505,16 @@ test("始めた直後と、休止から戻る時は待たない", () => {
   d.select("anything")
   assert.equal(d.mode, "scanning")
 })
+
+test("開眼の tick で段が変わった時（2 段目で何も選ばず 1 段目へ戻った時）は、その tick では明けない", () => {
+  const d = driver()
+  d.pick("kana:group:a")
+  d.tick()
+  assert.equal(d.state.settling, false)
+  for (let i = 0; i < 4000 && d.stage === "cells"; i++) d.tick()
+  assert.equal(d.stage, "rows")
+  assert.equal(d.state.settling, true, "戻った tick が開眼でも、次の開眼を見るまでは選ばない")
+  assert.deepEqual(d.select(d.highlighted), [])
+  d.tick()
+  assert.equal(d.state.settling, false)
+})
