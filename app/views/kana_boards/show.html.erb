@@ -1,6 +1,6 @@
 <%# 文字盤（あいうえお表）の画面。表の上を光が動き、行 → 文字を選んで文を作る（scan_controller の kana。blink/kana_sequencer.js）。
     共通の文（開始・停止・確認・完了・届いたか分からない時など）は blink_scans.show の文を使う。
-    今はタップ・キーだけ（カメラの欄は次の段で置く）。入口のリンクはまだ置かない %>
+    タップ・キーでも、まばたき（カメラの欄。blink_scans/_camera）でも選べる。入口のリンクはまだ置かない %>
 <% scan_t = ->(key, **options) { t("blink_scans.show.#{key}", **options) } %>
 <% back_path = message_categories_path %>
 <% content_for :back_path, back_path %>
@@ -14,9 +14,11 @@
 
 <%# 光らせ方は、まばたきスキャン画面と同じ色（枠 amber-600）。色だけに頼らず、太い枠と拡大でも分かるようにする。
     2 段目（文字を選んでいる時）は、選んだ行を点線の枠で残し（data-current）、ほかの行を薄くする（data-kana-stage="cells"） %>
-<% cell_class = "flex justify-center items-center rounded-xl bg-white font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28" %>
+<%# scroll-mt-60: 光った所を画面内へ動かす時（scan_controller の keepInView）に、上の帯（ヘッダー）と、その下に残る介助者の帯の下に隠れない余白 %>
+<% cell_class = "flex justify-center items-center rounded-xl bg-white font-bold text-stone-900 transition-transform scroll-mt-60 scroll-mb-28" %>
 
-<main class="relative min-h-screen w-full bg-stone-200 overflow-x-hidden pb-28">
+<%# overflow-x-clip: 横にはみ出さないようにする。hidden にすると main がスクロールの箱になり、介助者の帯（sticky）が画面に残らない %>
+<main class="relative min-h-screen w-full bg-stone-200 overflow-x-clip pb-28">
   <div class="flex flex-col items-center gap-3 px-3 pt-3 w-full max-w-6xl mx-auto">
     <%# 時間の設定は data-scan-settings-value（JSON）で上書きできる。ふだんは付けない（system spec が短くするのに使う）。
         ログインしていない時は、伝えた文をサーバーへ送らない（data-scan-signed-in-value が false） %>
@@ -34,30 +36,52 @@
          }.to_json %>"
          data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl z-10"
          data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
-         data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown">
+         data-action="keydown@document->scan#keydown visibilitychange@document->scan#visibilityChanged pagehide@window->scan#suspend pageshow@window->scan#pageShown camera-switch:status@document->scan#cameraChanged camera-switch:frame@document->scan#frame camera-switch:start@document->scan#start camera-switch:stop@document->scan#cameraStopped camera-switch:setup@document->scan#cameraSetup camera-switch:lost@document->scan#cameraLost">
 
-      <%# 介助者向けの帯: 開始・停止・項目の読み上げ・文を消す（スキャンを止めずに押せる） %>
-      <div class="w-full flex flex-wrap items-center justify-center gap-3">
-        <button type="button" class="btn btn-outline border-amber-700 text-amber-800 hover:bg-amber-50 hover:border-amber-800 focus-visible:outline-amber-800 text-lg" data-scan-target="startButton" data-action="scan#start">
-          <%= scan_t.call("start") %>
-        </button>
-        <button type="button" class="btn text-lg" data-scan-target="stopButton" data-action="scan#stop" hidden>
-          <%= scan_t.call("stop") %>
-        </button>
-        <button type="button" class="btn btn-outline border-stone-400 text-stone-800 text-lg" aria-pressed="true"
-                data-scan-target="itemSpeechButton" data-action="scan#toggleItemSpeech">
-          <span class="material-symbols-outlined" aria-hidden="true">record_voice_over</span>
-          <span><%= scan_t.call("item_speech.label") %></span>
-          <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="true"><%= scan_t.call("item_speech.on") %></span>
-          <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="false" hidden><%= scan_t.call("item_speech.off") %></span>
-        </button>
-        <button type="button" class="btn btn-outline border-stone-400 text-stone-800 text-lg" data-action="scan#clearDraft">
-          <span class="material-symbols-outlined" aria-hidden="true">backspace</span>
-          <span><%= t(".clear_draft") %></span>
-        </button>
+      <%# 上に残す所: 介助者向けの帯（開始・停止・項目の読み上げ・文を消す。スキャンを止めずに押せる）と、伝えたいこと・いま光っている所。
+          光った所へページが動いても、上の帯（ヘッダー h-16）の下にくっついて残る
+          （停止がヘッダーの下に入って押せなくならないように。作っている文も、表から目を離した時に見える所に残る）。
+          光った物の scroll-mt-60 は、ヘッダーとこの所の高さのぶん。「タップ・キーで開始」は、カメラの準備から練習が終わるまでは出さない %>
+      <div class="w-full sticky top-16 z-20 bg-stone-200/90 backdrop-blur pt-2 pb-1 flex flex-col gap-2" data-kana-band>
+        <div class="w-full flex flex-wrap items-center justify-center gap-3">
+          <button type="button" class="btn btn-outline border-amber-700 text-amber-800 hover:bg-amber-50 hover:border-amber-800 focus-visible:outline-amber-800 text-lg" data-scan-target="startButton" data-action="scan#start">
+            <%= scan_t.call("start") %>
+          </button>
+          <button type="button" class="btn text-lg" data-scan-target="stopButton" data-action="scan#stop" hidden>
+            <%= scan_t.call("stop") %>
+          </button>
+          <button type="button" class="btn btn-outline border-stone-400 text-stone-800 text-lg" aria-pressed="true"
+                  data-scan-target="itemSpeechButton" data-action="scan#toggleItemSpeech">
+            <span class="material-symbols-outlined" aria-hidden="true">record_voice_over</span>
+            <span><%= scan_t.call("item_speech.label") %></span>
+            <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="true"><%= scan_t.call("item_speech.on") %></span>
+            <span class="font-bold" aria-hidden="true" data-scan-target="itemSpeechState" data-on="false" hidden><%= scan_t.call("item_speech.off") %></span>
+          </button>
+          <button type="button" class="btn btn-outline border-stone-400 text-stone-800 text-lg" data-action="scan#clearDraft">
+            <span class="material-symbols-outlined" aria-hidden="true">backspace</span>
+            <span><%= t(".clear_draft") %></span>
+          </button>
+        </div>
+
+        <%# 伝えたいこと（作っている文）と、いま光っている所。表から目を離しても、今どこかが分かる %>
+        <div class="w-full flex items-stretch gap-3">
+          <div class="flex-1 min-w-0 rounded-2xl bg-white px-4 py-2 flex flex-col justify-center">
+            <span class="text-sm text-stone-500"><%= t(".draft_label") %></span>
+            <%# 空の時の「（まだありません）」は見た目だけ（文字としては入れない） %>
+            <p class="text-5xl font-bold text-stone-900 leading-tight break-all min-h-14 empty:before:content-[attr(data-empty)] empty:before:text-3xl empty:before:text-stone-400"
+               data-scan-target="draft" data-empty="<%= t(".draft_empty") %>"></p>
+            <%# 40 文字に届いた時だけ出す（声でも「これ以上は入りません」と読む） %>
+            <p class="text-base font-bold text-amber-800" data-scan-target="fullNote" hidden><%= t(".speech.rejected.full") %></p>
+          </div>
+          <div class="w-40 shrink-0 rounded-2xl bg-amber-700 text-white px-2 py-2 flex flex-col items-center justify-center" aria-hidden="true">
+            <span class="text-xs"><%= t(".current_label") %></span>
+            <span class="text-5xl font-bold leading-tight min-h-14" data-scan-target="currentLabel"></span>
+          </div>
+        </div>
       </div>
 
-      <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle"><%= t(".intro") %></p>
+      <%# 「タップ・キーで開始」を押すように書いた説明。ボタンと同じく、カメラの準備〜練習の間は出さない %>
+      <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle" data-hide-during-camera-setup><%= t(".intro") %></p>
 
       <%# 準備した合図の音が鳴らせない時（まばたきスキャン画面と同じ） %>
       <div class="w-full rounded-2xl border-4 border-amber-500 bg-amber-50 p-4 flex flex-col items-center gap-3 text-center"
@@ -66,30 +90,21 @@
         <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="sound-notice#restore"><%= scan_t.call("sound_restore") %></button>
       </div>
 
-      <%# 伝えたいこと（作っている文）と、いま光っている所。表から目を離しても、今どこかが分かる %>
-      <div class="w-full flex items-stretch gap-3">
-        <div class="flex-1 min-w-0 rounded-2xl bg-white px-4 py-2 flex flex-col justify-center">
-          <span class="text-sm text-stone-500"><%= t(".draft_label") %></span>
-          <%# 空の時の「（まだありません）」は見た目だけ（文字としては入れない） %>
-          <p class="text-5xl font-bold text-stone-900 leading-tight break-all min-h-14 empty:before:content-[attr(data-empty)] empty:before:text-3xl empty:before:text-stone-400"
-             data-scan-target="draft" data-empty="<%= t(".draft_empty") %>"></p>
-          <%# 40 文字に届いた時だけ出す（声でも「これ以上は入りません」と読む） %>
-          <p class="text-base font-bold text-amber-800" data-scan-target="fullNote" hidden><%= t(".speech.rejected.full") %></p>
-        </div>
-        <div class="w-40 shrink-0 rounded-2xl bg-amber-700 text-white px-2 py-2 flex flex-col items-center justify-center" aria-hidden="true">
-          <span class="text-xs"><%= t(".current_label") %></span>
-          <span class="text-5xl font-bold leading-tight min-h-14" data-scan-target="currentLabel"></span>
-        </div>
-      </div>
+      <%# 待ちの理由（カメラ中に、スキャンの時計が止まっている時だけ 1 つ出る。まばたきスキャン画面と同じ） %>
+      <% %w[camera noface eyes stalled].each do |reason| %>
+        <p class="w-full rounded-2xl border-2 border-sky-300 bg-sky-50 p-4 text-2xl font-bold text-stone-900 text-center"
+           role="status" data-scan-target="waitReason" data-reason="<%= reason %>" hidden><%= scan_t.call("wait.#{reason}") %></p>
+      <% end %>
 
       <%# ここから下が本人の見る所。タップもキーと同じ「選ぶ」入力になる。
           光った物・選んだ文字・決まった文は、アプリが声で読む（scan_controller）。スクリーンリーダーと二重に読まれないよう aria-live にしない %>
       <div class="w-full flex flex-col items-center gap-3 focus:outline-none" tabindex="-1"
            data-scan-target="stage" data-action="click->scan#tap">
 
-        <div class="group w-full flex flex-col gap-3" data-scan-target="panel board" data-screens="idle scanning">
+        <%# カメラの準備（音の確認〜練習）の間は表を出さない。カメラの欄が「伝えたいこと」のすぐ下に来て、練習が見える所に出る %>
+        <div class="group w-full flex flex-col gap-3" data-scan-target="panel board" data-screens="idle scanning" data-hide-during-camera-setup>
           <%# 操作（1 段目の先頭）。文が空の時は「伝える」「1 文字消す」「読む」「全部消す」は光らない %>
-          <div class="w-full grid grid-cols-5 gap-2 rounded-2xl bg-stone-100 p-2 transition-transform scroll-mt-20 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
+          <div class="w-full grid grid-cols-5 gap-2 rounded-2xl bg-stone-100 p-2 transition-transform scroll-mt-60 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
                data-scan-target="highlightable kanaGroup" data-key="kana:group:ops" data-name="<%= kana_name(:ops, :speech) %>" data-label="<%= kana_name(:ops, :label) %>">
             <% KanaBoardsHelper::OPS.each do |op| %>
               <div class="<%= cell_class %> h-14 text-2xl"
@@ -100,7 +115,7 @@
           <%# 表。いつもの五十音表の並び（あ行が右、上から あいうえお）。左端が記号 %>
           <div class="w-full flex flex-row-reverse gap-1.5">
             <% KanaBoardsHelper::KANA_ROWS.each do |key, chars| %>
-              <div class="flex-1 min-w-0 grid grid-rows-5 gap-1.5 rounded-xl p-1 transition-transform scroll-mt-20 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
+              <div class="flex-1 min-w-0 grid grid-rows-5 gap-1.5 rounded-xl p-1 transition-transform scroll-mt-60 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
                    data-scan-target="highlightable kanaGroup" data-key="kana:group:<%= key %>" data-name="<%= chars[0] %>" data-label="<%= chars[0] %>">
                 <% kana_row_cells(key, chars).each do |row_start, char| %>
                   <div class="<%= cell_class %> <%= row_start %> h-16 text-4xl"
@@ -108,7 +123,7 @@
                 <% end %>
               </div>
             <% end %>
-            <div class="flex-1 min-w-0 grid grid-rows-5 gap-1.5 rounded-xl bg-stone-100 p-1 transition-transform scroll-mt-20 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
+            <div class="flex-1 min-w-0 grid grid-rows-5 gap-1.5 rounded-xl bg-stone-100 p-1 transition-transform scroll-mt-60 scroll-mb-28 data-[current]:outline-4 data-[current]:outline-dashed data-[current]:outline-amber-600 group-data-[kana-stage=cells]:opacity-40 group-data-[kana-stage=cells]:data-[current]:opacity-100"
                  data-scan-target="highlightable kanaGroup" data-key="kana:group:symbols" data-name="<%= kana_name(:symbols, :speech) %>" data-label="<%= kana_name(:symbols, :label) %>">
               <% KanaBoardsHelper::SYMBOLS.each do |key, label, name| %>
                 <div class="<%= cell_class %> h-16 <%= label ? "text-4xl" : "text-xl" %>"
@@ -125,37 +140,39 @@
         </div>
 
         <%# 確認（「伝える」と「全部消す」の 2 つだけ） %>
-        <div class="w-full flex flex-col items-center gap-6 scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="confirming" hidden>
+        <div class="w-full flex flex-col items-center gap-6 scroll-mt-60 scroll-mb-28" data-scan-target="panel" data-screens="confirming" hidden>
           <p class="text-4xl font-bold text-stone-900 text-center leading-snug" data-scan-target="pendingQuestion" data-key="kana:op:send">
             <%= scan_t.call("confirm_question_html", name: tag.span(data: { scan_target: "pendingName" })) %>
           </p>
           <p class="text-4xl font-bold text-stone-900 text-center leading-snug" data-scan-target="pendingQuestion" data-key="kana:op:clear" hidden>
             <%= t(".clear_question") %>
           </p>
+          <%# カメラで選んでいる時だけ出す（タップ・キーの時は出さない。scan_controller の blinkHint） %>
+          <p class="text-2xl font-bold text-stone-800 text-center" data-scan-target="blinkHint" hidden><%= scan_t.call("confirm_blink_hint") %></p>
           <div class="grid grid-cols-2 gap-8 w-full max-w-3xl p-2">
-            <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28"
+            <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-60 scroll-mb-28"
                  data-scan-target="highlightable" data-key="confirm:no" data-name="<%= scan_t.call("no") %>" data-label="<%= scan_t.call("no") %>"><%= scan_t.call("no") %></div>
-            <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-20 scroll-mb-28"
+            <div class="bg-white rounded-2xl min-h-40 flex justify-center items-center text-5xl font-bold text-stone-900 transition-transform scroll-mt-60 scroll-mb-28"
                  data-scan-target="highlightable" data-key="confirm:yes" data-name="<%= scan_t.call("yes") %>" data-label="<%= scan_t.call("yes") %>"><%= scan_t.call("yes") %></div>
           </div>
         </div>
 
-        <p class="w-full rounded-2xl border-4 border-amber-500 bg-amber-50 p-6 text-2xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28"
+        <p class="w-full rounded-2xl border-4 border-amber-500 bg-amber-50 p-6 text-2xl font-bold text-stone-900 text-center scroll-mt-60 scroll-mb-28"
            role="alert" data-scan-target="cameraLostNote" hidden><%= scan_t.call("camera_lost") %></p>
-        <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="paused" hidden>
+        <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-60 scroll-mb-28" data-scan-target="panel" data-screens="paused" hidden>
           <%= scan_t.call("paused") %>
         </p>
       </div>
 
       <%# 読み上げられない・聞こえない時の代わり。決めたあとの表示のあいだ、文を大きく出す %>
-      <p class="w-full rounded-2xl border-4 border-amber-500 bg-white p-8 text-6xl font-bold text-stone-900 text-center leading-tight break-words scroll-mt-20 scroll-mb-28"
+      <p class="w-full rounded-2xl border-4 border-amber-500 bg-white p-8 text-6xl font-bold text-stone-900 text-center leading-tight break-words scroll-mt-60 scroll-mb-28"
          role="status" data-scan-target="spokenFallback" hidden></p>
 
-      <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="sending" hidden>
+      <p class="w-full rounded-2xl bg-white p-8 text-3xl font-bold text-stone-900 text-center scroll-mt-60 scroll-mb-28" data-scan-target="panel" data-screens="sending" hidden>
         <%= scan_t.call("sending_html", name: tag.span(data: { scan_target: "pendingName" })) %>
       </p>
 
-      <div class="w-full rounded-2xl bg-white p-8 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="done" hidden>
+      <div class="w-full rounded-2xl bg-white p-8 flex flex-col items-center gap-4 text-center scroll-mt-60 scroll-mb-28" data-scan-target="panel" data-screens="done" hidden>
         <span class="material-symbols-outlined !text-[72px] text-emerald-600">check_circle</span>
         <p class="text-4xl font-bold text-stone-900 leading-snug">
           <%= scan_t.call("done_html", name: tag.span(data: { scan_target: "doneName" })) %>
@@ -168,7 +185,7 @@
         <button type="button" class="btn btn-lg text-lg" data-action="scan#announceAgain"><%= scan_t.call("announce_again") %></button>
       </div>
 
-      <div class="w-full rounded-2xl border-2 border-amber-300 bg-amber-50 p-6 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" role="alert" data-scan-target="panel" data-screens="unknown" hidden>
+      <div class="w-full rounded-2xl border-2 border-amber-300 bg-amber-50 p-6 flex flex-col items-center gap-4 text-center scroll-mt-60 scroll-mb-28" role="alert" data-scan-target="panel" data-screens="unknown" hidden>
         <p class="text-3xl font-bold text-stone-900"><%= scan_t.call("unknown.title") %></p>
         <p class="text-xl text-stone-800">
           <%= scan_t.call("unknown.target_html", name: tag.span(data: { scan_target: "pendingName" })) %>
@@ -183,13 +200,17 @@
         </div>
       </div>
 
-      <div class="w-full rounded-2xl border-2 border-red-300 bg-red-50 p-6 flex flex-col items-center gap-4 text-center scroll-mt-20 scroll-mb-28" role="alert" data-scan-target="panel" data-screens="halted" hidden>
+      <div class="w-full rounded-2xl border-2 border-red-300 bg-red-50 p-6 flex flex-col items-center gap-4 text-center scroll-mt-60 scroll-mb-28" role="alert" data-scan-target="panel" data-screens="halted" hidden>
         <p class="text-3xl font-bold text-stone-900"><%= scan_t.call("halted.title") %></p>
         <% %w[conflict not_found reload unauthorized forbidden rate_limited].each do |reason| %>
           <p class="text-xl text-stone-800" data-scan-target="haltReason" data-reason="<%= reason.camelize(:lower) %>" hidden><%= scan_t.call("halted.#{reason}") %></p>
         <% end %>
         <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="scan#reload"><%= scan_t.call("halted.reload_button") %></button>
       </div>
+
+      <%# まばたき入力のカメラの欄（まばたきスキャン画面と同じ部品）。介助者向けなので表の下に置く。
+          カメラの準備の間は表を隠すので、この欄が「伝えたいこと」のすぐ下に来る %>
+      <%= render "blink_scans/camera", how_to_select: t(".camera.how_to_select"), running_hint: t(".camera.running_hint"), privacy: t(".camera.privacy") %>
     </div>
 
     <%= link_to t(".back_to_categories_list"), back_path, class: "btn btn-lg text-lg" %>
