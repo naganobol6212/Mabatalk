@@ -67,6 +67,10 @@ ja:
         question: "明かりをどうしますか？"
   message_logs:
     created: "ログに自動保存されました"
+    # 文字盤（あいうえお表）で作った文の記録。履歴の画面のカテゴリ名と、集計（分析の画面）でまとめる名前
+    kana:
+      category_name: "文字で伝える"
+      stats_item: "文字で伝えた文"
   blink_scans:
     show:
       title: "まばたきで選ぶ"

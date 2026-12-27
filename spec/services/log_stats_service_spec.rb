@@ -60,3 +60,19 @@ RSpec.describe LogStatsService do
     end
   end
 end
+
+RSpec.describe LogStatsService, "文字盤の記録" do
+  it "文字盤の記録は、文ごとに分けず「文字で伝える」の件数だけを出す（文は集計に出さない）" do
+    user = create(:user)
+    month = Time.zone.local(2026, 3, 1, 12, 0, 0)
+    MessageLog.create!(user: user, kind: :kana, flow_item_name: "みず", created_at: month)
+    MessageLog.create!(user: user, kind: :kana, flow_item_name: "おなかすいた", created_at: month)
+
+    result = LogStatsService.call(user: user, month: month)
+    category = I18n.t("message_logs.kana.category_name")
+    item = I18n.t("message_logs.kana.stats_item")
+    expect(result[:chart_data]).to eq([ { label: "#{category} / #{item}", count: 2, color: MessageLog::KANA_ICON_COLOR } ])
+    expect(result[:detail_data][category][:items].keys).to eq([ item ])
+    expect(result.to_s).not_to include("みず", "おなかすいた")
+  end
+end

@@ -42,7 +42,9 @@ class AiSummaryService
   end
 
   def call
+    # 文字盤（あいうえお表）で作った文は本人の自由な言葉なので、外の AI へ送らない（入れるかは、あとで別に決める）
     logs = @user.message_logs
+                .kind_item
                 .where(created_at: LOOKBACK_DAYS.days.ago..)
                 .order(created_at: :desc)
     stats = build_stats(logs)

@@ -26,7 +26,8 @@ class LogStatsService
 
     logs.each do |log|
       category = log.message_category_name || ""
-      item     = log.flow_item_name        || ""
+      # 文字盤の記録は 1 文ごとに名前が違うので、文ごとに分けず件数だけを出す（文は集計に出さない）
+      item     = log.kind_kana? ? I18n.t("message_logs.kana.stats_item") : log.flow_item_name || ""
       color    = log.message_category_icon_color.presence || "gray"
       detail   = log.detail_flow_text.to_s.strip
 

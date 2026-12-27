@@ -28,6 +28,8 @@ Rails.application.routes.draw do
       as: :detail_flow_step_submit
 
   resources :message_logs, only: %i[index create]
+  # 文字盤（あいうえお表）で作った文の記録（JSON だけ・ログイン中だけ）: POST /kana_messages
+  resources :kana_messages, only: %i[create]
 
   resource :analytics, only: [ :show ]
 
