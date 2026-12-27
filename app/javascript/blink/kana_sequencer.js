@@ -16,7 +16,7 @@
 //   hold       声の待ち { id, reason, since, maxMs, announce? }。id は段が変わっても重ならない通し番号。
 //              reason: item（光った物の名前）/ confirm（問いかけ）/ intro（始めの説明）/
 //                      announce（選んだ結果を読む。この間は何も光らせず、読み終わってから 1 段目の先頭を光らせる）
-//              announce: { type: insert | modify | delete | clear, char, text } / { type: "read", text } /
+//              announce: { type: insert | modify | delete | clear, char, text, full? } / { type: "read", text } /
 //                        { type: "rejected", reason, text }（text は選んだあとの文）
 //   pendingKey 確認中の操作の key（OP_SEND / OP_CLEAR）
 //   stage      rows / cells、groupKey（cells の時の組の key。rows の時は null）、items（今の段で光る key の並び）
@@ -119,7 +119,9 @@ function applyEdit(state, settings, events, result, key) {
   }
   events.push({ type: "edited", text: result.text, change: result.change })
   const edited = { ...state, text: result.text }
-  return changeStage(edited, settings, events, { stage: "rows", reason: "selected", announce: { ...result.change, text: result.text } })
+  // 40 文字に届いた 1 文字なら full を付ける（呼び出し側が「これ以上は入りません」も読む・出す）
+  const full = result.change.type === "insert" && textLength(result.text) >= MAX_LENGTH ? { full: true } : {}
+  return changeStage(edited, settings, events, { stage: "rows", reason: "selected", announce: { ...result.change, text: result.text, ...full } })
 }
 
 // 中の scan_sequencer を 1 手進め、出てきたイベントを 2 段の動きに読み替える

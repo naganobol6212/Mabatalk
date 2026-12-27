@@ -338,6 +338,16 @@ test("40 文字に届いたら、1 段目は 操作 と 記号 だけ光り、�
   assert.equal(d.items.length, 12, "39 文字に戻れば全部の組が光る")
 })
 
+test("40 文字に届いた 1 文字を入れた時だけ、読む中身に full を付ける（「これ以上は入りません」を知らせる）", () => {
+  const d = driver({ text: "か".repeat(38) })
+  d.type("kana:group:sa", "kana:char:す")
+  assert.equal(d.state.announce.full, undefined, "39 文字では付けない")
+  d.type("kana:group:sa", "kana:char:す")
+  assert.deepEqual(d.state.announce, { type: "insert", char: "す", text: `${"か".repeat(38)}すす`, full: true })
+  d.type(SYMBOLS, "kana:mark:dakuten")
+  assert.equal(d.state.announce.full, undefined, "40 文字のまま変えた時は、もう一度は知らせない")
+})
+
 // ---- 画面の世代 ----
 
 test("画面の世代は、段が変わるたびに必ず進み、戻らない（中の順送りが 0 から始まり直しても）", () => {

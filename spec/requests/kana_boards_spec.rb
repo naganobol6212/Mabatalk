@@ -21,6 +21,23 @@ RSpec.describe "文字盤（あいうえお表）の画面", type: :request do
     expect(page.at_css("button[data-action~='scan#start']")).to be_present
   end
 
+  it "始める前の説明は、カメラの欄がまだ無い画面に合わせ、カメラの話から始めない" do
+    get kana_board_path
+
+    intro = page.at_css("[data-scan-target~='panel'][data-screens='idle']").text
+    expect(intro).to start_with("「#{I18n.t('blink_scans.show.start')}」")
+    expect(intro).not_to include("カメラ")
+  end
+
+  it "40 文字に届いた時の知らせ（画面）を置き、ふだんは隠しておく" do
+    get kana_board_path
+
+    note = page.at_css("[data-scan-target~='fullNote']")
+    expect(note).to be_present
+    expect(note["hidden"]).not_to be_nil
+    expect(note.text.strip).to eq(I18n.t("kana_boards.show.speech.rejected.full"))
+  end
+
   it "光る物には、読む名前（data-name）と、大きく出す名前（data-label）がある。行は「あ」「か」と短く読む" do
     get kana_board_path
 

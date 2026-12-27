@@ -5,6 +5,7 @@ import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import * as categorySequencer from "../blink/category_sequencer.js"
 import * as kanaSequencer from "../blink/kana_sequencer.js"
+import { MAX_LENGTH, textLength } from "../blink/kana_table.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
 import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../blink/sound.js"
 
@@ -80,7 +81,8 @@ export default class extends Controller {
   static targets = [
     "stage", "item", "category", "highlightable", "panel", "startButton", "stopButton",
     "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback", "blinkHint",
-    "cameraLostNote", "itemSpeechButton", "itemSpeechState", "draft", "currentLabel", "kanaGroup", "board", "pendingQuestion"
+    "cameraLostNote", "itemSpeechButton", "itemSpeechState", "draft", "currentLabel", "kanaGroup", "board", "pendingQuestion",
+    "fullNote"
   ]
   static values = { url: String, settings: Object, speech: Object, kana: Boolean, signedIn: Boolean }
   static classes = ["highlight", "waiting"]
@@ -113,6 +115,12 @@ export default class extends Controller {
     // 押した「開始」ボタンは隠れる。そのあとのキーがスキャン入力になるよう、スキャン領域へフォーカスを移す
     // （フォーカスでページを動かさない。光っている項目を見える所に置くのは keepInView がする）
     if (this.view.screen !== "idle") this.stageTarget.focus({ preventScroll: true })
+  }
+
+  // スキャン中に介助者がボタン（「文を消す」「項目の読み上げ」）を押したあと、フォーカスをスキャン領域へ戻す。
+  // ボタンにフォーカスが残ると、本人の Space・Enter がそのボタンを押し直してしまい、キーで選べなくなる
+  refocusStage() {
+    if (SCANNING_SCREENS.includes(this.view.screen)) this.stageTarget.focus({ preventScroll: true })
   }
 
   stop() {
@@ -148,6 +156,7 @@ export default class extends Controller {
   // 介助者の「文を消す」（文字盤だけ）。スキャン中は止めずに、空の文で先頭から
   clearDraft() {
     this.apply({ type: "clearDraft" })
+    this.refocusStage()
   }
 
   reload() {
@@ -171,6 +180,7 @@ export default class extends Controller {
     }
     this.rendered = null
     this.render()
+    this.refocusStage()
   }
 
   // 「もう一度読む」。決まった定型文を、同じ決まりの文で読み直す（記録できたと分かっていれば「伝えました」）
@@ -248,6 +258,8 @@ export default class extends Controller {
     const charName = (char) => this.speechText("chars")?.[char] ?? char ?? ""
     switch (announce.type) {
       case "insert":
+        // 40 文字に届いた 1 文字なら、続けて「これ以上は入りません」
+        return [charName(announce.char), announce.full ? this.speechText("rejected")?.full : ""].filter(Boolean).join(" ")
       case "modify":
         return charName(announce.char)
       case "delete":
@@ -550,6 +562,7 @@ export default class extends Controller {
   // 文字盤だけの表示: 作っている文・いま光っている所・選んだ行・確認の問いかけ
   renderKana(view, stage) {
     for (const element of this.draftTargets) element.textContent = view.draft ?? ""
+    for (const element of this.fullNoteTargets) element.hidden = textLength(view.draft ?? "") < MAX_LENGTH
     const lit = this.highlightableTargets.find((element) => element.dataset.key === view.highlightedKey)
     for (const element of this.currentLabelTargets) element.textContent = lit?.dataset.label ?? ""
     const groupKey = stage?.stage === "cells" ? stage.groupKey : null

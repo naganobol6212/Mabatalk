@@ -156,8 +156,6 @@ RSpec.describe "文字盤（あいうえお表）で文を作って伝える", t
 
     click_button I18n.t("blink_scans.show.item_speech.label")
     page.execute_script("window.spoken = []")
-    # ボタンにフォーカスがあると、Space はボタンを押すことになるので、本人のキーの入力先へ戻す
-    page.execute_script("document.querySelector(\"[data-scan-target='stage']\").focus()")
     type("a", "kana:char:う")
     expect(page).to have_css("[data-scan-target='draft']", exact_text: "いう")
     expect(spoken).to eq([ "う" ])
@@ -186,6 +184,28 @@ RSpec.describe "文字盤（あいうえお表）で文を作って伝える", t
     click_button t("clear_draft")
     expect(draft).to eq("")
     expect(page).to have_css("[data-key='kana:group:ops'][data-highlighted]")
+    # クリックのあとも、Space はスキャンの入力になる（「文を消す」を押し直して文を消さない）
+    type("a", "kana:char:い")
+    expect(page).to have_css("[data-scan-target='draft']", exact_text: "い")
+  end
+
+  it "40 文字に届いたら、入れた文字と「これ以上は入りません」を読み、画面にも出す。「項目の読み上げ」が切でも読む" do
+    open_board
+    # 39 文字の文から始める（キーで 39 文字入れるのは長すぎるので、始める前の作りかけの文を差し替える）
+    page.execute_script(<<~JS)
+      const element = document.querySelector("[data-controller~='scan']")
+      const scan = window.Stimulus.getControllerForElementAndIdentifier(element, "scan")
+      scan.prepare()
+      scan.session = { ...scan.session, draft: "か".repeat(39) }
+    JS
+    click_button I18n.t("blink_scans.show.item_speech.label")
+    click_button I18n.t("blink_scans.show.start")
+    expect(page).to have_css("[data-scan-target='fullNote']", visible: :hidden)
+    page.execute_script("window.spoken = []")
+    type("a", "kana:char:あ")
+    expect(page).to have_css("[data-scan-target='draft']", exact_text: "#{'か' * 39}あ")
+    expect(page).to have_css("[data-scan-target='fullNote']", text: t("speech.rejected.full"))
+    expect(spoken).to eq([ "あ #{t('speech.rejected.full')}" ])
   end
 
   it "ログインしていない時は、伝えてもサーバーへ送らず、履歴に保存しないことを出す" do
