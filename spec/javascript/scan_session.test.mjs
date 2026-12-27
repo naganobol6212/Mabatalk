@@ -6,6 +6,7 @@ import assert from "node:assert/strict"
 import { createBlinkSource } from "../../app/javascript/blink/blink_source.js"
 import { settingsFromCalibration } from "../../app/javascript/blink/calibration.js"
 import { createKeySource } from "../../app/javascript/blink/key_switch.js"
+import * as categorySequencer from "../../app/javascript/blink/category_sequencer.js"
 import { CONFIRM_NO, CONFIRM_YES } from "../../app/javascript/blink/scan_sequencer.js"
 import {
   createScanSession,
@@ -19,10 +20,10 @@ const ITEMS = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "pause", kind: "
 const TICK_MS = 50
 const SAVED = { kind: "saved", name: "おちゃ", savedToHistory: true }
 
-function driver({ items = ITEMS, overrides = {}, voice = false } = {}) {
+function driver({ items = ITEMS, overrides = {}, voice = false, sequencer } = {}) {
   const settings = { ...timingSettings(overrides), voice }
   let ids = 0
-  const created = createScanSession({ items, settings, newSubmissionId: () => `id-${++ids}` })
+  const created = createScanSession({ items, settings, newSubmissionId: () => `id-${++ids}`, ...(sequencer ? { sequencer } : {}) })
   assert.equal(created.ok, true)
   let state = created.state
   const source = createKeySource(settings)
@@ -1255,4 +1256,110 @@ test("完了表示: 読み上げが早く終わった時は、今までどおり
   e.result(again + 200, SAVED)
   e.run(again + 250, again + 4200)
   assert.equal(e.screen, "scanning")
+})
+
+// カテゴリ → 項目の 2 段（sequencer に category_sequencer を渡す）。送信・確認・完了の決まりは今と同じ
+const CATEGORIES = [
+  { key: "category:body", items: [{ key: "a" }, { key: "b" }, { key: "back:body", kind: "back" }, { key: "pause:body", kind: "pause" }] },
+  { key: "category:drink", items: [{ key: "c" }, { key: "back:drink", kind: "back" }, { key: "pause:drink", kind: "pause" }] },
+  { key: "pause", kind: "pause" }
+]
+
+function categoryDriver(options = {}) {
+  return driver({ items: CATEGORIES, sequencer: categorySequencer, ...options })
+}
+
+test("2 段: 開始するとカテゴリの段の先頭が光り、カテゴリを押すと確認なしでそのカテゴリの項目が光る", () => {
+  const d = categoryDriver()
+  d.start()
+  d.tick(0)
+  assert.equal(d.highlighted, "category:body")
+  const generation = d.view.generation
+  d.press(100)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+  assert.ok(d.view.generation > generation, "段が変わると画面の世代が進む")
+  assert.equal(d.sends.length, 0)
+})
+
+test("2 段: 項目を選ぶと今と同じ確認・送信になり、送るのは項目の key と送信ID だけ", () => {
+  const d = categoryDriver()
+  d.start()
+  d.tick(0)
+  d.press(100)
+  const bAt = d.runUntil(150, () => d.highlighted === "b")
+  d.press(bAt + 100)
+  assert.equal(d.screen, "confirming")
+  assert.equal(d.view.pendingKey, "b")
+  const yesAt = d.runUntil(bAt + 150, () => d.highlighted === CONFIRM_YES)
+  d.press(yesAt + 100)
+  assert.equal(d.screen, "sending")
+  assert.deepEqual(d.sends, [{ type: "send", attempt: 1, flowItemKey: "b", submissionId: "id-1" }])
+  d.press(yesAt + 200)
+  assert.equal(d.sends.length, 1, "送信中に押しても、もう 1 回は送らない")
+})
+
+test("2 段: 「伝えました」の完了表示のあとは、カテゴリの段の先頭へ戻る", () => {
+  const d = categoryDriver()
+  d.start()
+  d.tick(0)
+  d.press(100)
+  d.run(150, 1000)
+  assert.equal(d.highlighted, "a")
+  d.press(1000)
+  assert.equal(d.screen, "confirming")
+  const yesAt = d.runUntil(1050, () => d.highlighted === CONFIRM_YES)
+  d.press(yesAt + 100)
+  d.result(yesAt + 200, SAVED)
+  assert.equal(d.screen, "done")
+  d.runUntil(yesAt + 250, () => d.screen === "scanning")
+  assert.equal(d.highlighted, "category:body")
+})
+
+test("2 段: 項目の段で画面が隠れて戻ると、カテゴリの段の先頭から", () => {
+  const d = categoryDriver()
+  d.start()
+  d.tick(0)
+  d.press(100)
+  assert.equal(d.highlighted, "a")
+  d.suspend()
+  d.resume()
+  d.tick(200)
+  assert.equal(d.highlighted, "category:body")
+})
+
+test("2 段: 項目の段でカメラが止まると、その段のまま休止になる。戻ると項目の段の先頭から", () => {
+  const d = categoryDriver()
+  d.start()
+  d.tick(0)
+  d.press(100)
+  d.runUntil(150, () => d.highlighted === "b")
+  d.lost()
+  assert.equal(d.screen, "paused")
+  assert.equal(d.view.cameraLost, true)
+  d.press(5000)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+})
+
+test("2 段: カテゴリの名前の読み終わりを返したら、上限まで待たずに、光る時間（3000ms）のあと次のカテゴリへ進む", () => {
+  const d = categoryDriver({ voice: true })
+  d.start()
+  d.voiceEnded(d.view.voiceHold.id)
+  assert.equal(d.view.voiceHold, null)
+  d.run(0, 3050)
+  assert.equal(d.highlighted, "category:drink")
+})
+
+test("2 段: 声の待ちは、カテゴリの段ではカテゴリの key、項目の段の先頭では項目の key を読む（待ちの id は変わる）", () => {
+  const d = categoryDriver({ voice: true })
+  d.start()
+  const first = d.view.voiceHold
+  assert.deepEqual({ reason: first.reason, key: first.key }, { reason: "item", key: "category:body" })
+  d.voiceEnded(first.id)
+  d.tick(0)
+  d.press(100)
+  const next = d.view.voiceHold
+  assert.deepEqual({ reason: next.reason, key: next.key }, { reason: "item", key: "a" })
+  assert.notEqual(next.id, first.id)
 })

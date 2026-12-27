@@ -322,7 +322,7 @@ RSpec.describe "まばたきスキャン画面", type: :request do
     end
   end
 
-  # 入口のリンクは、各カテゴリの定型文一覧の上だけに置く（ページを読み込み直して入る）
+  # 入口のリンクは、各カテゴリの定型文一覧の上と、カテゴリ一覧の上（カテゴリから選ぶ画面。category_blink_scans_spec.rb）だけに置く
   describe "入口のリンク" do
     let(:blink_scan_url) { message_category_blink_scan_path(shared_category) }
 
@@ -376,22 +376,20 @@ RSpec.describe "まばたきスキャン画面", type: :request do
       expect(response).to have_http_status(:not_found)
     end
 
-    it "ゲストが見るほかの画面（トップ・カテゴリ一覧・確認・完了・使い方）には無い" do
+    it "ゲストが見るほかの画面（トップ・確認・完了・使い方）には無い" do
       [
         root_path,
-        message_categories_path,
         confirm_message_category_flow_item_path(shared_category, shared_item),
         message_completion_path,
         guide_path
       ].each { |path| expect_no_entry_link(path) }
     end
 
-    it "ログイン中に見るほかの画面（カテゴリ一覧・確認・完了・記録一覧・設定）には無い" do
+    it "ログイン中に見るほかの画面（確認・完了・記録一覧・設定）には無い" do
       sign_in user
       create(:flow_item, message_category: shared_category, user: user, icon_color: "gray")
 
       [
-        message_categories_path,
         confirm_message_category_flow_item_path(shared_category, shared_item),
         message_completion_path,
         message_logs_path,

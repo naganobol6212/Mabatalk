@@ -57,7 +57,7 @@
 //   キー・タップだけの時（camera が off）は出さない。
 
 import { DEFAULTS, FIXED } from "./config.js"
-import { highlightedKey, pauseScan, startScan, stepScan } from "./scan_sequencer.js"
+import * as singleSequencer from "./scan_sequencer.js"
 
 const isPositive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0
 const isCount = (value) => Number.isInteger(value) && value > 0
@@ -102,12 +102,15 @@ export function sendOutcome(response) {
 }
 
 // items: [{ key, kind? }]（scan_sequencer と同じ）。newSubmissionId: 送信ID を作る関数（crypto.randomUUID）
-export function createScanSession({ items, settings, newSubmissionId }) {
-  const started = startScan(items, settings)
+// sequencer: 順送りの部品（startScan・highlightedKey・pauseScan・stepScan を持つ物）。渡さなければ scan_sequencer。
+//   カテゴリ → 項目の 2 段は category_sequencer を渡す（items はその形のカテゴリ）。送信・確認・完了の決まりは同じ
+export function createScanSession({ items, settings, newSubmissionId, sequencer }) {
+  const started = (sequencer ?? singleSequencer).startScan(items, settings)
   if (!started.ok) return started
   return {
     ok: true,
     state: {
+      ...(sequencer ? { sequencer } : {}),
       items,
       settings,
       newSubmissionId,
@@ -132,6 +135,7 @@ export function createScanSession({ items, settings, newSubmissionId }) {
 // eyePhase: 入力源から最後に受け取った phase / generation: 画面の世代（入力源へ渡し、撮る時の札にも使う）。
 // どちらもスキャン中でなければ null
 export function scanView(state) {
+  const { highlightedKey } = sequencerOf(state)
   const running = state.phase === "running"
   return {
     screen: running ? state.scan.mode : state.phase === "suspended" ? "idle" : state.phase,
@@ -144,12 +148,16 @@ export function scanView(state) {
     generation: running ? state.scan.generation : null,
     wait: running ? waitReason(state) : null,
     cameraLost: state.cameraLost,
-    voiceHold: running ? voiceHold(state.scan) : null
+    voiceHold: running ? voiceHold(state.scan, highlightedKey) : null
   }
 }
 
+function sequencerOf(state) {
+  return state.sequencer ?? singleSequencer
+}
+
 // 声の待ち。key は読む名前の持ち主（item は光っている項目・confirm は選んだ定型文・intro はなし）
-function voiceHold(scan) {
+function voiceHold(scan, highlightedKey) {
   if (!scan.hold) return null
   const key = scan.hold.reason === "item" ? highlightedKey(scan) : scan.hold.reason === "confirm" ? scan.pendingKey : null
   return { id: scan.hold.id, reason: scan.hold.reason, key }
@@ -184,7 +192,7 @@ function onCamera(state, { status }) {
 function onCameraLost(state) {
   if (state.phase === "idle" || state.phase === "halted") return { state, effects: [] }
   if (state.phase !== "running") return { state: { ...state, cameraLost: true }, effects: [] }
-  return { state: { ...state, ...NO_EYE, cameraLost: true, scan: pauseScan(state.scan) }, effects: [RESET_INPUT] }
+  return { state: { ...state, ...NO_EYE, cameraLost: true, scan: sequencerOf(state).pauseScan(state.scan) }, effects: [RESET_INPUT] }
 }
 
 // 入力源から受け取った目の様子を覚える。時計が止まった時刻は、止まっているあいだ持ち続ける
@@ -199,6 +207,7 @@ const CANCEL_SEND = { type: "cancelSend" }
 // スキャンを先頭からやり直す（前の候補・確認の途中・入力源の状態を持ち越さない）。
 // カメラが途中で止まったあとなら、休止で始める（キーの時計で黙って進めない）
 function restart(state, intro = false) {
+  const { startScan, pauseScan } = sequencerOf(state)
   const started = startScan(state.items, state.settings, { intro }).state
   const scan = state.cameraLost ? pauseScan(started) : started
   return {
@@ -240,7 +249,7 @@ function onSwitchWhileRunning(state, input) {
   let scan = state.scan
   const outputs = []
   const apply = (stepInput) => {
-    const stepped = stepScan(scan, stepInput, state.settings)
+    const stepped = sequencerOf(state).stepScan(scan, stepInput, state.settings)
     scan = stepped.state
     outputs.push(...stepped.events)
   }
@@ -287,7 +296,7 @@ function onSendResult(state, { now, attempt, outcome }) {
 
 // 声の読み始め・読み終わりは、スキャン中だけ scan_sequencer へ渡す
 function onVoice(state, input) {
-  return { state: { ...state, scan: stepScan(state.scan, input, state.settings).state }, effects: [] }
+  return { state: { ...state, scan: sequencerOf(state).stepScan(state.scan, input, state.settings).state }, effects: [] }
 }
 
 // 入力ごとの「どの phase の時に、どうするか」。ここに無い組み合わせは何もしない。
