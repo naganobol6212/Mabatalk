@@ -21,6 +21,13 @@
 //   pendingKey 確認中の操作の key（OP_SEND / OP_CLEAR）
 //   stage      rows / cells、groupKey（cells の時の組の key。rows の時は null）、items（今の段で光る key の並び）
 //   text       作っている文。休止・確認の取り消し・pauseKanaScan でも消さない。空にするのは「全部消す」だけ
+//   settling   段が変わった直後（true）は、開眼（eyePhase が open）の tick を 1 回見るまで決定（select）を受け付けない。
+//              まばたきで段が決まった直後は、まばたき判定の安定待ちのあいだも新しい段の先頭がもう光っているので、
+//              そこへ介助者のタップ・キーが届いて、選んでいない先頭が決まるのを防ぐ（category_sequencer と同じ決まり）。
+//              始めた時・休止から戻る時は待たない
+//
+// scan_session に sequencer として渡す時は、scan_sequencer と同じ名前の入口（startScan・highlightedKey・pauseScan・stepScan）を使う。
+// startScan(items, settings, { intro, text }) の items は使わない（表は kana_table が持つ）。text は作りかけの文の持ち越し
 //
 // 入力は scan_sequencer と同じ（tick / select / voiceStarted / voiceEnded）。blink_switch とつなぐ時の呼び出し順も同じ
 // （scan_sequencer.js の先頭。spec/javascript/kana_board_integration.test.mjs）。
@@ -37,7 +44,7 @@
 //   { type: "confirmed", key: OP_SEND, text }        「伝える」を「はい」で確定した（止まる。送信や読み上げは呼び出し側）
 // 「全部消す」の「はい」は confirmed にせず、edited（clear）を出して 1 段目へ戻る。
 
-import { highlightedKey as innerHighlightedKey, pauseScan, startScan, stepScan } from "./scan_sequencer.js"
+import * as single from "./scan_sequencer.js"
 import { BACK, GROUPS, MAX_LENGTH, appendCell, clearText, deleteLast, groupOf, isValidText, textLength } from "./kana_table.js"
 
 export const OP_SEND = "kana:op:send"
@@ -58,7 +65,7 @@ export function startKanaScan(settings, { intro = false, text = "" } = {}) {
 }
 
 export function highlightedKey(state) {
-  return innerHighlightedKey(state.inner)
+  return single.highlightedKey(state.inner)
 }
 
 // 呼び出し側の都合で休止にする（カメラが途中で止まった時など）。段・確認の途中は持ち越さず、文は残す。
@@ -69,12 +76,16 @@ export function pauseKanaScan(state, settings = state.settings) {
 
 export function stepKanaScan(state, input, settings) {
   if (input.type === "voiceStarted" || input.type === "voiceEnded") {
-    const inner = stepScan(state.inner, { ...input, id: input.id - state.holdBase }, innerSettings(state.stage, settings)).state
+    const inner = single.stepScan(state.inner, { ...input, id: input.id - state.holdBase }, innerSettings(state.stage, settings)).state
     return { state: compose({ ...state, inner }), events: [] }
   }
+  // 段が変わった直後は、開眼を 1 回見るまで決定を受け付けない（下の settling）
+  if (input.type === "select" && state.settling) return { state, events: [] }
   const before = highlightedKey(state)
   const events = []
-  const next = input.type === "select" ? onSelect(state, input, settings, events) : onInner(state, input, settings, events)
+  let next = input.type === "select" ? onSelect(state, input, settings, events) : onInner(state, input, settings, events)
+  const sameStage = next.generationBase === state.generationBase
+  if (next.settling && sameStage && input.type === "tick" && input.eyePhase === "open") next = { ...next, settling: false }
   const after = highlightedKey(next)
   if (after !== before && after !== null) events.push({ type: "highlight", key: after })
   return { state: next, events }
@@ -107,7 +118,7 @@ function applyEdit(state, settings, events, result, key) {
 
 // 中の scan_sequencer を 1 手進め、出てきたイベントを 2 段の動きに読み替える
 function onInner(state, input, settings, events) {
-  const stepped = stepScan(state.inner, input, innerSettings(state.stage, settings))
+  const stepped = single.stepScan(state.inner, input, innerSettings(state.stage, settings))
   let next = compose({ ...state, inner: stepped.state })
   for (const event of stepped.events) {
     if (event.type === "highlight") continue
@@ -129,17 +140,19 @@ function onInner(state, input, settings, events) {
 
 function changeStage(state, settings, events, { stage, groupKey = null, reason, announce = null }) {
   events.push({ type: "stageChanged", stage, groupKey, reason })
-  return toStage(state, settings, { stage, groupKey, intro: announce !== null, announce })
+  return { ...toStage(state, settings, { stage, groupKey, intro: announce !== null, announce }), settling: true }
 }
 
 // 新しい段の scan_sequencer を始める。世代と声の待ちの id は、前の段の続きの番号にする
 function toStage(state, settings, { stage, groupKey = null, intro = false, announce = null, paused = false }) {
   const items = stage === "rows" ? rowItems(state.text) : cellItems(groupKey, state.text)
-  const started = startScan(items, innerSettings(stage, settings), { intro }).state
-  const inner = paused ? pauseScan(started) : started
+  const started = single.startScan(items, innerSettings(stage, settings), { intro }).state
+  const inner = paused ? single.pauseScan(started) : started
   const holdBase = state.inner ? state.holdBase + state.inner.holdSeq : 0
   const generationBase = state.generation + 1 - inner.generation
-  return compose({ ...state, settings, stage, groupKey: stage === "rows" ? null : groupKey, announce, inner, holdBase, generationBase })
+  return compose({
+    ...state, settings, stage, groupKey: stage === "rows" ? null : groupKey, announce, inner, holdBase, generationBase, settling: false
+  })
 }
 
 function compose(state) {
@@ -178,4 +191,17 @@ function cellItems(groupKey, text) {
   })
   const items = cells.map((cell) => (cell.op === "pause" ? { key: cell.key, kind: "pause" } : { key: cell.key }))
   return [...items, { key: BACK.key }]
+}
+
+// scan_session の sequencer として使う入口（scan_sequencer・category_sequencer と同じ形）
+export function startScan(_items, settings, options = {}) {
+  return startKanaScan(settings, options)
+}
+
+export function pauseScan(state) {
+  return pauseKanaScan(state)
+}
+
+export function stepScan(state, input, settings) {
+  return stepKanaScan(state, input, settings)
 }

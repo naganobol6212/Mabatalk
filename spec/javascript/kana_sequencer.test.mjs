@@ -55,9 +55,10 @@ function driver({ settings = DEFAULTS, text = "", intro = false } = {}) {
       for (let left = ms; left > 0; left -= TICK_MS) d.tick(eyePhase)
     },
     // 目を開けたまま key が光るまで進める（その時に、光っている key を選べる）
+    // 段が変わった直後（settling）は、開眼の tick を 1 回見るまで選べないので、そこまでは進める
     until(key) {
       for (let i = 0; i < 4000; i++) {
-        if (d.highlighted === key) return
+        if (d.highlighted === key && !d.state.settling) return
         d.tick()
       }
       throw new Error(`${key} が光らない`)
@@ -403,7 +404,7 @@ test("声: 始めの説明（intro）のあいだは何も光らせず、読み�
 function voicedPick(d, key) {
   for (let i = 0; i < 4000; i++) {
     if (d.hold) d.ended(d.hold.id)
-    if (d.highlighted === key) return d.select(key)
+    if (d.highlighted === key && !d.state.settling) return d.select(key)
     d.tick()
   }
   throw new Error(`${key} が光らない`)
@@ -474,7 +475,33 @@ test("声: 待ちの id は段が変わっても重ならない。前の段の i
 test("声: 2 段目で選んでいる最中に読み終わりが遅れても、選べる（中の順送りと同じ）", () => {
   const d = driver({ settings: VOICE })
   voicedPick(d, "kana:group:ka")
+  d.tick()
   assert.ok(d.hold)
   d.select("kana:char:か")
   assert.equal(d.text, "か")
+})
+
+// ---- 段が変わった直後 ----
+
+test("段が変わった直後は、開眼の tick を 1 回見るまで選ばない（タップ・キーで、選んでいない先頭が決まらないように）", () => {
+  const d = driver()
+  d.pick("kana:group:a")
+  assert.equal(d.highlighted, "kana:char:あ")
+  assert.equal(d.state.settling, true)
+  assert.deepEqual(d.select("kana:char:あ"), [])
+  assert.equal(d.text, "")
+  d.tick("refractory")
+  assert.equal(d.state.settling, true, "開眼でない tick では明けない")
+  d.tick()
+  assert.equal(d.state.settling, false)
+  d.select("kana:char:あ")
+  assert.equal(d.text, "あ")
+})
+
+test("始めた直後と、休止から戻る時は待たない", () => {
+  const d = driver({ text: "み" })
+  assert.equal(d.state.settling, false)
+  d.type(OPS, "kana:op:pause")
+  d.select("anything")
+  assert.equal(d.mode, "scanning")
 })

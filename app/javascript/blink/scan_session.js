@@ -19,6 +19,8 @@
 //                                               phase と stalled は待ちの表示にも使う（時計の進め方には stalled を使わない）
 //   { type: "sendResult", now, attempt, outcome }  送信の返事（outcome は sendOutcome の戻り）
 //   { type: "retry" }                           介助者の「もう一度送る」
+//   { type: "clearDraft" }                      介助者の「文を消す」（文字盤だけ）。スキャン中は止めずに文を空にして先頭から、
+//                                               止まっている・隠れている時は文を空にするだけ。送信中・確認できない時は何もしない
 //   { type: "camera", status }                  カメラの状態。off（使っていない＝キー・タップだけ）/
 //                                               starting（準備中）/ running（結果が届き始めた）。どの phase でも受け取る。
 //                                               starting・running を受け取ると cameraLost を消す
@@ -36,7 +38,8 @@
 //                                                        光っただけの名前と、本人が伝えた文を、そばの人が取り違えないように必ず読む）
 //                                      停止した時は出さない。送信中に画面が隠れた時は、隠れている間は出さず、
 //                                      戻って「確認できません」を出す時に、まだ読んでいなければ unsure を 1 回出す
-//   { type: "send", attempt, flowItemKey, submissionId }  記録を送る。返事は同じ attempt を付けて sendResult で返す
+//   { type: "send", attempt, flowItemKey, submissionId, text? }  記録を送る。返事は同じ attempt を付けて sendResult で返す
+//                                      text は文字盤の文（確定の confirmed に text がある時だけ。announce にも同じ text を付ける）
 //   { type: "cancelSend" }   送信中の通信を打ち切る
 //   { type: "resetInput" }   入力源を最初の状態に戻す（前の押下・閉眼を持ち越さない）
 //
@@ -45,6 +48,11 @@
 // 返事が来るまで pending は消さない。送信中・「確認できません」で停止しても残し、次の「開始」は
 // スキャンではなく「確認できません」に戻す（消すと、次の「はい」が新しい送信ID になり二重に記録される）。
 // attempt は送信のたびに進む通し番号。止めたあと・送り直したあとに届いた古い返事を見分けて捨てる。
+//
+// 作りかけの文（draft。文字盤 = kana_sequencer の時だけ。ほかの順送りでは null）:
+//   順送りの状態の text を写して持ち、やり直し（restart）の時に startScan へ text として渡して持ち越す。
+//   休止・画面が隠れた・カメラが止まった・介助者の停止・届いたか分からない時は消さない。
+//   消すのは、記録できた（saved）時と、介助者の「文を消す」（clearDraft）と、文字盤の「全部消す」だけ。
 //
 // 待ちの表示（scanView(state).wait）: カメラ中に、スキャンの時計が止まっている理由。出すのはスキャン中だけ。
 //   camera  … カメラの準備中（starting）。すぐ出す
@@ -126,6 +134,7 @@ export function createScanSession({ items, settings, newSubmissionId, sequencer 
       cameraLost: false,
       announcement: null,
       announceUntil: null,
+      draft: draftOf(started.state, null),
       ...NO_EYE
     }
   }
@@ -148,19 +157,27 @@ export function scanView(state) {
     generation: running ? state.scan.generation : null,
     wait: running ? waitReason(state) : null,
     cameraLost: state.cameraLost,
-    voiceHold: running ? voiceHold(state.scan, highlightedKey) : null
+    voiceHold: running ? voiceHold(state.scan, highlightedKey) : null,
+    draft: state.draft
   }
+}
+
+// 順送りの状態が文（text）を持っていれば、その文。持っていなければ（文字盤でなければ）fallback
+function draftOf(scan, fallback) {
+  return typeof scan?.text === "string" ? scan.text : fallback
 }
 
 function sequencerOf(state) {
   return state.sequencer ?? singleSequencer
 }
 
-// 声の待ち。key は読む名前の持ち主（item は光っている項目・confirm は選んだ定型文・intro はなし）
+// 声の待ち。key は読む名前の持ち主（item は光っている項目・confirm は選んだ定型文・intro はなし）。
+// 文字盤の announce（選んだ結果を読む）は、読む中身（announce）も付ける
 function voiceHold(scan, highlightedKey) {
   if (!scan.hold) return null
   const key = scan.hold.reason === "item" ? highlightedKey(scan) : scan.hold.reason === "confirm" ? scan.pendingKey : null
-  return { id: scan.hold.id, reason: scan.hold.reason, key }
+  const hold = { id: scan.hold.id, reason: scan.hold.reason, key }
+  return scan.hold.announce ? { ...hold, announce: scan.hold.announce } : hold
 }
 
 function waitReason(state) {
@@ -208,7 +225,7 @@ const CANCEL_SEND = { type: "cancelSend" }
 // カメラが途中で止まったあとなら、休止で始める（キーの時計で黙って進めない）
 function restart(state, intro = false) {
   const { startScan, pauseScan } = sequencerOf(state)
-  const started = startScan(state.items, state.settings, { intro }).state
+  const started = startScan(state.items, state.settings, state.draft === null ? { intro } : { intro, text: state.draft }).state
   const scan = state.cameraLost ? pauseScan(started) : started
   return {
     state: { ...state, ...NO_EYE, phase: "running", scan, pending: null, done: null, doneUntil: null, announcement: null,
@@ -260,9 +277,11 @@ function onSwitchWhileRunning(state, input) {
   const confirmed = outputs.find((output) => output.type === "confirmed")
   // 休止から戻ったら、カメラが止まったことの知らせは消す
   const cameraLost = state.cameraLost && scan.mode === "paused"
-  if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan, cameraLost }, effects: [] }
-  const sent = send(state, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId() })
-  const announcement = { flowItemKey: confirmed.key, dueAt: now + FIXED.announceWaitMs, spoken: false }
+  const draft = draftOf(scan, state.draft)
+  if (!confirmed) return { state: { ...state, ...watchEye(state, input), scan, cameraLost, draft }, effects: [] }
+  const text = typeof confirmed.text === "string" ? { text: confirmed.text } : {}
+  const sent = send({ ...state, draft }, { flowItemKey: confirmed.key, submissionId: state.newSubmissionId(), ...text })
+  const announcement = { flowItemKey: confirmed.key, dueAt: now + FIXED.announceWaitMs, spoken: false, ...text }
   return { state: { ...sent.state, announcement }, effects: sent.effects }
 }
 
@@ -272,8 +291,12 @@ function announce(state, outcome) {
   if (!announcement || announcement.spoken) return { state, effects: [] }
   return {
     state: { ...state, announcement: { ...announcement, spoken: true } },
-    effects: [{ type: "announce", flowItemKey: announcement.flowItemKey, outcome }]
+    effects: [{ type: "announce", flowItemKey: announcement.flowItemKey, outcome, ...textOf(announcement) }]
   }
+}
+
+function textOf(entry) {
+  return typeof entry.text === "string" ? { text: entry.text } : {}
 }
 
 // 送信中の時計。返事を待ちすぎたら「伝えています」を読む（送信はそのまま待つ）
@@ -286,12 +309,26 @@ function onSendResult(state, { now, attempt, outcome }) {
   if (attempt !== state.attempt) return { state, effects: [] }
   if (outcome.kind === "saved") {
     const done = { name: outcome.name, savedToHistory: outcome.savedToHistory }
-    return announce({ ...state, phase: "done", pending: null, failures: 0, done, doneUntil: now + state.settings.doneMs }, "saved")
+    // 記録できたら作りかけの文を空にする（文字盤の時だけ。ほかは null のまま）
+    const draft = state.draft === null ? null : ""
+    return announce({ ...state, phase: "done", pending: null, failures: 0, done, doneUntil: now + state.settings.doneMs, draft }, "saved")
   }
   if (outcome.kind === "halt") {
     return announce({ ...state, phase: "halted", pending: null, haltReason: outcome.reason }, "unsure")
   }
   return announce({ ...state, phase: "unknown", failures: state.failures + 1 }, "unsure")
+}
+
+// 介助者の「文を消す」（文字盤だけ）。スキャン中は止めずに、空の文で先頭からやり直す。
+// 休止中は休止のまま（再開の操作なしに動き出さない。カメラが止まった知らせも残す）
+function clearDraft(state) {
+  if (state.draft === null || state.pending) return { state, effects: [] }
+  const cleared = { ...state, draft: "" }
+  if (state.phase !== "running") return { state: cleared, effects: [] }
+  const { startScan, pauseScan } = sequencerOf(state)
+  const started = startScan(state.items, state.settings, { text: "" }).state
+  const scan = state.scan.mode === "paused" ? pauseScan(started) : started
+  return { state: { ...cleared, ...NO_EYE, scan }, effects: [RESET_INPUT] }
 }
 
 // 声の読み始め・読み終わりは、スキャン中だけ scan_sequencer へ渡す
@@ -343,5 +380,7 @@ const handlers = {
 
   sendResult: { sending: onSendResult },
 
-  retry: { unknown: (state) => send(state, state.pending) }
+  retry: { unknown: (state) => send(state, state.pending) },
+
+  clearDraft: { idle: clearDraft, suspended: clearDraft, running: clearDraft }
 }
