@@ -8,6 +8,16 @@
 <main class="relative min-h-screen w-full bg-stone-200 overflow-x-hidden pb-24">
   <div class="flex flex-col items-center px-4 pt-6 w-full max-w-md md:max-w-4xl mx-auto">
 
+    <!-- まばたきで選ぶ（スキャン画面。カメラやキーの準備があるので、Turbo を使わずページを読み込み直して入る） -->
+    <% if @flow_items.any? %>
+      <%= link_to message_category_blink_scan_path(@message_category),
+          data: { turbo: false },
+          class: "btn btn-lg w-full mb-4 rounded-xl bg-white text-amber-700 border-amber-200 shadow-sm hover:bg-amber-50" do %>
+        <span class="material-symbols-outlined" aria-hidden="true">visibility</span>
+        <%= t(".blink_scan") %>
+      <% end %>
+    <% end %>
+
     <!-- フロー項目一覧 -->
     <div class="grid grid-cols-2 md:grid-cols-3 gap-4 w-full"
          data-controller="reorder"

@@ -322,9 +322,13 @@ RSpec.describe "まばたきスキャン画面", type: :request do
     end
   end
 
-  # 入口のリンクは PR3c で足す。それまでは、どの画面からもスキャン画面へ行けない。
-  describe "入口のリンクが無い" do
+  # 入口のリンクは、各カテゴリの定型文一覧の上だけに置く（ページを読み込み直して入る）
+  describe "入口のリンク" do
     let(:blink_scan_url) { message_category_blink_scan_path(shared_category) }
+
+    def entry_link
+      Nokogiri::HTML(response.body).at_css("a[href='#{blink_scan_url}']")
+    end
 
     def expect_no_entry_link(path)
       get path
@@ -332,24 +336,62 @@ RSpec.describe "まばたきスキャン画面", type: :request do
       expect(response.body).not_to include("blink_scan")
     end
 
-    it "ゲストが見る画面（トップ・カテゴリ一覧・定型文一覧・確認・完了・使い方）のどこにも無い" do
+    it "ゲスト: 定型文一覧の上に「まばたきで選ぶ」があり、Turbo を使わずにスキャン画面へ移る" do
+      get message_category_flow_items_path(shared_category)
+
+      expect(entry_link.text.strip).to include(I18n.t("flow_items.index.blink_scan"))
+      expect(entry_link["data-turbo"]).to eq("false")
+    end
+
+    it "ログイン中: 自分のカテゴリの定型文一覧にも出る" do
+      sign_in user
+      category = create(:message_category, user: user, icon_color: "gray")
+      create(:flow_item, message_category: category, user: user, icon_color: "gray")
+
+      get message_category_flow_items_path(category)
+
+      link = Nokogiri::HTML(response.body).at_css("a[href='#{message_category_blink_scan_path(category)}']")
+      expect(link["data-turbo"]).to eq("false")
+    end
+
+    it "定型文が 0 件のカテゴリには出さない（ゲストから見て 0 件の時も）" do
+      empty_category = create(:message_category, user: nil)
+      only_private = create(:message_category, user: nil)
+      create(:flow_item, message_category: only_private, user: other_user, icon_color: "gray")
+
+      [ empty_category, only_private ].each do |category|
+        get message_category_flow_items_path(category)
+        expect(response).to have_http_status(:ok)
+        expect(response.body).not_to include("blink_scan")
+      end
+    end
+
+    it "スキャン画面が 404 になるカテゴリ（他人のカテゴリ）は、定型文一覧も 404 で、入口は出ない" do
+      category = create(:message_category, user: other_user, icon_color: "gray")
+      create(:flow_item, message_category: category, user: other_user, icon_color: "gray")
+
+      get message_category_flow_items_path(category)
+      expect(response).to have_http_status(:not_found)
+      get message_category_blink_scan_path(category)
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "ゲストが見るほかの画面（トップ・カテゴリ一覧・確認・完了・使い方）には無い" do
       [
         root_path,
         message_categories_path,
-        message_category_flow_items_path(shared_category),
         confirm_message_category_flow_item_path(shared_category, shared_item),
         message_completion_path,
         guide_path
       ].each { |path| expect_no_entry_link(path) }
     end
 
-    it "ログイン中に見る画面（カテゴリ一覧・定型文一覧・確認・完了・記録一覧・設定）のどこにも無い" do
+    it "ログイン中に見るほかの画面（カテゴリ一覧・確認・完了・記録一覧・設定）には無い" do
       sign_in user
       create(:flow_item, message_category: shared_category, user: user, icon_color: "gray")
 
       [
         message_categories_path,
-        message_category_flow_items_path(shared_category),
         confirm_message_category_flow_item_path(shared_category, shared_item),
         message_completion_path,
         message_logs_path,

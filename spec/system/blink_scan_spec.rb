@@ -448,6 +448,19 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     expect(page).to have_no_content(t("confirm_question_html", name: "おちゃ"))
   end
 
+  it "入口（定型文一覧の上の「まばたきで選ぶ」）は、Turbo を使わずページを読み込み直して入る" do
+    visit message_category_flow_items_path(category)
+    # 読み込み直されれば消える目印を window に付けておく（Turbo の画面切り替えでは window が残る）。
+    # スキャン画面は turbo-visit-control=reload も持つので、data-turbo="false" が付いていることは request spec で確かめる
+    page.execute_script("window.listPageMarker = true")
+
+    click_link I18n.t("flow_items.index.blink_scan")
+
+    expect(page).to have_current_path(message_category_blink_scan_path(category))
+    expect(page).to have_button(t("start"))
+    expect(page.evaluate_script("window.listPageMarker")).to be_nil
+  end
+
   it "出口（定型文一覧へ戻る）は、Turbo を使わずページを読み込み直す" do
     start_scan
     expect(page).to have_css(highlighted(tea.key), wait: 10)
