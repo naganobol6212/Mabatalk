@@ -1,4 +1,8 @@
-<% content_for :back_path, message_category_flow_items_path(@message_category) %>
+<%# @scan_categories がある時は、カテゴリから選ぶ画面（CategoryBlinkScansController。カテゴリ → 項目の 2 段）。
+    無い時は、1 つのカテゴリの定型文を選ぶ画面（BlinkScansController） %>
+<% by_category = !@scan_categories.nil? %>
+<% back_path = by_category ? message_categories_path : message_category_flow_items_path(@message_category) %>
+<% content_for :back_path, back_path %>
 <% content_for :page_title, t(".title") %>
 <%# この画面は GA を出さず、Turbo も使わない（layouts/application.html.erb で見ている） %>
 <% content_for :skip_analytics, true %>
@@ -9,12 +13,12 @@
 
 <main class="relative min-h-screen w-full bg-stone-200 overflow-x-hidden pb-28">
   <div class="flex flex-col items-center gap-6 px-4 pt-6 w-full max-w-md md:max-w-4xl mx-auto">
-    <h1 class="text-2xl font-bold text-stone-800"><%= @message_category.name %></h1>
+    <h1 class="text-2xl font-bold text-stone-800"><%= by_category ? t(".categories_heading") : @message_category.name %></h1>
 
-    <% if @flow_items.empty? %>
-      <p class="w-full rounded-2xl bg-white p-6 text-xl text-stone-800"><%= t(".empty") %></p>
+    <% if by_category ? @scan_categories.empty? : @flow_items.empty? %>
+      <p class="w-full rounded-2xl bg-white p-6 text-xl text-stone-800"><%= by_category ? t(".categories_empty") : t(".empty") %></p>
     <% else %>
-      <% if @too_many_items %>
+      <% if !by_category && @too_many_items %>
         <p role="note" class="w-full rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-base text-stone-800">
           <%= t(".too_many", count: @flow_items.size) %>
         </p>
@@ -26,7 +30,7 @@
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
-           data-scan-speech-value="<%= { intro: t(".speech.intro"), confirm: t(".speech.confirm", name: "%{name}"), explain: t(".confirm_blink_hint"),
+           data-scan-speech-value="<%= { intro: by_category ? t(".speech.categories_intro") : t(".speech.intro"), confirm: t(".speech.confirm", name: "%{name}"), explain: t(".confirm_blink_hint"),
                                          saved: t(".speech.saved", name: "%{name}"), unsure: t(".speech.unsure", name: "%{name}") }.to_json %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
@@ -56,7 +60,7 @@
         </button>
 
         <%# 「タップ・キーで開始」を押すように書いた説明。ボタンと同じく、カメラの準備〜練習の間は出さない（data-hide-during-camera-setup） %>
-        <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle" data-hide-during-camera-setup><%= t(".intro") %></p>
+        <p class="w-full text-base text-stone-700" data-scan-target="panel" data-screens="idle" data-hide-during-camera-setup><%= by_category ? t(".categories_intro") : t(".intro") %></p>
 
         <%# まばたき入力のカメラ（camera_switch_controller）。スキャン（外側の scan）の中に置くが、呼び合わずイベントだけでやりとりする。
             「タップ・キーで開始」ボタンの下に置く（キー・タップだけで使う時の開始ボタンの位置を変えない）。
@@ -81,7 +85,7 @@
           <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
 
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
-            <p class="text-xl font-bold text-stone-900"><%= t(".camera.how_to_select") %></p>
+            <p class="text-xl font-bold text-stone-900"><%= by_category ? t(".camera.categories_how_to_select") : t(".camera.how_to_select") %></p>
             <p class="text-base text-stone-700"><%= t(".camera.privacy") %></p>
             <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
             <label class="label cursor-pointer gap-2 text-base text-stone-700">
@@ -213,6 +217,9 @@
         <div class="w-full flex flex-col items-center gap-6 focus:outline-none" tabindex="-1"
              data-scan-target="stage" data-action="click->scan#tap">
 
+          <% if by_category %>
+            <%= render "blink_scans/category_stages", categories: @scan_categories %>
+          <% else %>
           <div class="grid grid-cols-2 md:grid-cols-3 gap-6 w-full p-2" data-scan-target="panel" data-screens="idle scanning">
             <% @flow_items.each do |item| %>
               <div class="bg-white rounded-2xl p-4 min-h-40 flex flex-col justify-center items-center gap-2 text-center transition-transform scroll-mt-20 scroll-mb-28"
@@ -227,6 +234,7 @@
               <span class="text-3xl font-bold text-stone-900 leading-tight"><%= t(".pause_item") %></span>
             </div>
           </div>
+          <% end %>
 
           <div class="w-full flex flex-col items-center gap-8 scroll-mt-20 scroll-mb-28" data-scan-target="panel" data-screens="confirming" hidden>
             <p class="text-4xl font-bold text-stone-900 text-center leading-snug">
@@ -296,6 +304,6 @@
       </div>
     <% end %>
 
-    <%= link_to t(".back_to_list"), message_category_flow_items_path(@message_category), class: "btn btn-lg text-lg" %>
+    <%= link_to by_category ? t(".back_to_categories_list") : t(".back_to_list"), back_path, class: "btn btn-lg text-lg" %>
   </div>
 </main>
