@@ -282,3 +282,18 @@ test("文字盤: 休止中の「文を消す」は休止のまま（再開の操
   assert.equal(selected.screen, "paused")
   assert.equal(selected.draft, "")
 })
+
+test("文字盤: 届いたか分からない送信を残して止めた時も、「文を消す」は効かない（送り直す文が変わらないように）", () => {
+  const d = driver()
+  d.start()
+  typeMizu(d)
+  d.send()
+  d.result({ kind: "unknown" })
+  d.stop()
+  assert.equal(d.screen, "idle")
+  assert.deepEqual(d.clearDraft(), [])
+  assert.equal(d.draft, "みず")
+  d.start()
+  assert.equal(d.screen, "unknown")
+  assert.equal(d.draft, "みず")
+})

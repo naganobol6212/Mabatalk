@@ -8,6 +8,11 @@ module KanaText
           "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽっゃゅょぁぃぅぇぉ\u3000".freeze
   ALLOWED = CHARS.chars.to_set.freeze
 
+  # 文の終わりの空白は落とす（画面も送る前に落とす。kana_sequencer.js の trimEnd と同じ）。文字列でなければそのまま返す
+  def self.normalize(text)
+    text.is_a?(String) ? text.sub(/#{SPACE}+\z/o, "") : text
+  end
+
   def self.valid?(text)
     return false unless text.is_a?(String) && !text.empty?
 

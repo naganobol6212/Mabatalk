@@ -277,6 +277,14 @@ test("伝える: 確認に入り、「はい」で文ごと確定して止まる
   assert.equal(d.text, "みず", "送り終わるまで文は残す（空にするのは呼び出し側が次を始める時）")
 })
 
+test("伝える: 文の終わりの空白は、確定で送る文から落とす（画面の文はそのまま。サーバーも同じ決まり）", () => {
+  const d = driver({ text: `みず${SPACE}` })
+  d.type(OPS, "kana:op:send")
+  d.pick(CONFIRM_YES)
+  assert.deepEqual(d.last("confirmed"), { type: "confirmed", key: OP_SEND, text: "みず" })
+  assert.equal(d.text, `みず${SPACE}`)
+})
+
 test("伝える: 「いいえ」でも時間切れでも、文は残して 1 段目の先頭へ戻る", () => {
   const no = driver({ text: "みず" })
   no.type(OPS, "kana:op:send")
@@ -504,4 +512,17 @@ test("始めた直後と、休止から戻る時は待たない", () => {
   d.type(OPS, "kana:op:pause")
   d.select("anything")
   assert.equal(d.mode, "scanning")
+})
+
+test("開眼の tick で段が変わった時（2 段目で何も選ばず 1 段目へ戻った時）は、その tick では明けない", () => {
+  const d = driver()
+  d.pick("kana:group:a")
+  d.tick()
+  assert.equal(d.state.settling, false)
+  for (let i = 0; i < 4000 && d.stage === "cells"; i++) d.tick()
+  assert.equal(d.stage, "rows")
+  assert.equal(d.state.settling, true, "戻った tick が開眼でも、次の開眼を見るまでは選ばない")
+  assert.deepEqual(d.select(d.highlighted), [])
+  d.tick()
+  assert.equal(d.state.settling, false)
 })

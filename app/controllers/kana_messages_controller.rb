@@ -13,7 +13,7 @@ class KanaMessagesController < ApplicationController
       return render json: { error: "invalid_submission_id" }, status: :unprocessable_entity
     end
 
-    text = params[:kana_text]
+    text = KanaText.normalize(params[:kana_text])
     return render json: { error: "invalid_text" }, status: :unprocessable_entity unless KanaText.valid?(text)
 
     existing = current_user.message_logs.find_by(submission_id: submission_id)
