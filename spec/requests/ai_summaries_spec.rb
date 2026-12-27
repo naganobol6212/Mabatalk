@@ -145,3 +145,17 @@ RSpec.describe "AiSummaries", type: :request do
     end
   end
 end
+
+RSpec.describe "AiSummaries（文字盤の記録）", type: :request do
+  let(:user) { create(:user) }
+
+  before { sign_in user }
+
+  it "文字盤の記録しか無い時は「ログがありません」と同じ扱いで、外の AI を呼ばない" do
+    MessageLog.create!(user: user, kind: :kana, flow_item_name: "みず", created_at: 1.day.ago)
+    expect(AiSummaryService).not_to receive(:call)
+    post ai_summary_path
+    expect(response).to redirect_to(analytics_path)
+    expect(flash[:alert]).to eq(I18n.t("ai_summary.create.no_logs"))
+  end
+end

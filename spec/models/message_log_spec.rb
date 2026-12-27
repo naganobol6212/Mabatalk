@@ -97,3 +97,40 @@ RSpec.describe MessageLog do
     end
   end
 end
+
+RSpec.describe MessageLog, "文字盤の記録（kind: kana）" do
+  let(:user) { create(:user) }
+
+  it "今までの記録の種類は item（列を足す前の記録も、DB の既定値で item になる）" do
+    log = create(:message_log)
+    expect(log.kind).to eq("item")
+    expect(log).to be_kind_item
+  end
+
+  it "定型文なしで保存でき、カテゴリ名・アイコンは決まった物が入る" do
+    log = MessageLog.create!(user: user, kind: :kana, flow_item_name: "みず", submission_id: SecureRandom.uuid)
+    expect(log).to have_attributes(
+      flow_item: nil,
+      flow_item_name: "みず",
+      message_category_name: I18n.t("message_logs.kana.category_name"),
+      flow_item_icon: MessageLog::KANA_ICON,
+      flow_item_icon_color: MessageLog::KANA_ICON_COLOR,
+      message_category_icon_color: MessageLog::KANA_ICON_COLOR
+    )
+  end
+
+  it "文字盤の記録に定型文は付けられない" do
+    log = MessageLog.new(user: user, kind: :kana, flow_item_name: "みず", flow_item: create(:flow_item))
+    expect(log).not_to be_valid
+  end
+
+  it "使えない文は保存できない" do
+    log = MessageLog.new(user: user, kind: :kana, flow_item_name: "ミズ")
+    expect(log).not_to be_valid
+    expect(log.errors.of_kind?(:flow_item_name, :invalid)).to be(true)
+  end
+
+  it "今までの記録（item）は、今までどおり定型文が要る" do
+    expect(MessageLog.new(user: user)).not_to be_valid
+  end
+end

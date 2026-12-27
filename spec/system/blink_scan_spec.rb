@@ -921,6 +921,18 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       expect(spoken_texts).to eq([ "おちゃ" ])
     end
 
+    it "スキャン中に「項目の読み上げ」をクリックしたあとも、Space はスキャンの入力になる（ボタンを押し直さない）" do
+      open_scan
+      install_speech
+      click_button t("start")
+      expect(page).to have_css(highlighted(tea.key))
+      find_button(t("item_speech.label")).click
+      expect(find_button(t("item_speech.label"))["aria-pressed"]).to eq("false")
+      send_tea
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(find_button(t("item_speech.label"))["aria-pressed"]).to eq("false")
+    end
+
     it "画面が隠れた・停止した時は、声をすぐ止める" do
       open_scan
       install_speech(auto_end: false)

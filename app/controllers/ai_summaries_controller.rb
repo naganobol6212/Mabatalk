@@ -11,7 +11,8 @@ class AiSummariesController < ApplicationController
                                     date: l(summary.next_regeneratable_at.to_date))
       end
 
-      unless current_user.message_logs.where(created_at: 30.days.ago..).exists?
+      # 文字盤の記録は AI の振り返りに使わない（AiSummaryService）ので、ここでも数えない
+      unless current_user.message_logs.kind_item.where(created_at: 30.days.ago..).exists?
         return redirect_to analytics_path, alert: t("ai_summary.create.no_logs")
       end
     end

@@ -4,6 +4,8 @@ import { createBlinkSource } from "../blink/blink_source.js"
 import { settingsFromCalibration } from "../blink/calibration.js"
 import { createKeySource, keyIntent } from "../blink/key_switch.js"
 import * as categorySequencer from "../blink/category_sequencer.js"
+import * as kanaSequencer from "../blink/kana_sequencer.js"
+import { MAX_LENGTH, textLength } from "../blink/kana_table.js"
 import { CAMERA_STATUSES, createScanSession, scanView, sendOutcome, stepScanSession, timingSettings } from "../blink/scan_session.js"
 import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../blink/sound.js"
 
@@ -38,6 +40,14 @@ import { playSound, prepareSpeech, restoreSound, speak, stopSpeech } from "../bl
 //   panel の data-stage="category" はカテゴリの段の時（と開始前）だけ、data-category は項目の段でそのカテゴリの時だけ出す。
 //   段を変えてもページは移らない（音・声・カメラ・調整を続けたままにする）。光ったカテゴリの名前も、項目と同じ決まりで読む。
 //
+// 文字盤（あいうえお表）の画面（data-scan-kana-value が true）は、行 → 文字の 2 段（blink/kana_sequencer.js）で文を作る。
+//   highlightable の data-name は光った時に読む名前、data-label は「いま光っている所」に大きく出す名前。
+//   kanaGroup は行（組）。2 段目では選んだ行に data-current を付け、board に data-kana-stage="cells" を付ける（ほかの行を薄くする）。
+//   draft は作っている文（scan_session の draft）。pendingQuestion は確認の問いかけ（data-key が確認中の操作の物だけ出す）。
+//   選んだ結果を読む声の待ち（announce）は、「項目の読み上げ」が切でも読む（選んだ文字・消した文字・読む文・知らせ）。
+//   「伝える」の確定は文（text）を付けて POST する（kana_text）。ログインしていない時（data-scan-signed-in-value が false）は
+//   サーバーへ送らず、その場で「伝えました」（履歴に保存しない）にする（自由な言葉なので、保存しないなら送らない）。
+//
 // カメラとのやりとり。カメラのコントローラとは直接呼び合わず、document まで届くイベントでやりとりする:
 //   受け取る camera-switch:status { status, calibration }
 //       カメラの状態（scan_session の CAMERA_STATUSES）。starting（準備中）/ running（結果が届き始めた）/ off（使わない）。
@@ -71,9 +81,10 @@ export default class extends Controller {
   static targets = [
     "stage", "item", "category", "highlightable", "panel", "startButton", "stopButton",
     "pendingName", "doneName", "guestNote", "repeatedNote", "haltReason", "waitReason", "spokenFallback", "blinkHint",
-    "cameraLostNote", "itemSpeechButton", "itemSpeechState"
+    "cameraLostNote", "itemSpeechButton", "itemSpeechState", "draft", "currentLabel", "kanaGroup", "board", "pendingQuestion",
+    "fullNote"
   ]
-  static values = { url: String, settings: Object, speech: Object }
+  static values = { url: String, settings: Object, speech: Object, kana: Boolean, signedIn: Boolean }
   static classes = ["highlight", "waiting"]
 
   connect() {
@@ -106,6 +117,12 @@ export default class extends Controller {
     if (this.view.screen !== "idle") this.stageTarget.focus({ preventScroll: true })
   }
 
+  // スキャン中に介助者がボタン（「文を消す」「項目の読み上げ」）を押したあと、フォーカスをスキャン領域へ戻す。
+  // ボタンにフォーカスが残ると、本人の Space・Enter がそのボタンを押し直してしまい、キーで選べなくなる
+  refocusStage() {
+    if (SCANNING_SCREENS.includes(this.view.screen)) this.stageTarget.focus({ preventScroll: true })
+  }
+
   stop() {
     this.apply({ type: "stop" })
     this.dispatch("stopped")
@@ -136,6 +153,12 @@ export default class extends Controller {
     this.apply({ type: "retry" })
   }
 
+  // 介助者の「文を消す」（文字盤だけ）。スキャン中は止めずに、空の文で先頭から
+  clearDraft() {
+    this.apply({ type: "clearDraft" })
+    this.refocusStage()
+  }
+
   reload() {
     window.location.reload()
   }
@@ -157,6 +180,7 @@ export default class extends Controller {
     }
     this.rendered = null
     this.render()
+    this.refocusStage()
   }
 
   // 「もう一度読む」。決まった定型文を、同じ決まりの文で読み直す（記録できたと分かっていれば「伝えました」）
@@ -167,8 +191,9 @@ export default class extends Controller {
     this.render()
   }
 
-  announce({ flowItemKey, outcome }) {
-    const name = this.nameOf(flowItemKey)
+  // 文字盤の文は text で届く（光る物の名前ではない）
+  announce({ flowItemKey, outcome, text }) {
+    const name = text ?? this.nameOf(flowItemKey)
     this.announced = { name, outcome, spoken: this.speakAnnounced(this.announcement(name, outcome)) }
   }
 
@@ -210,13 +235,44 @@ export default class extends Controller {
     else this.apply({ type: "voiceEnded", id: hold.id })
   }
 
-  holdText({ reason, key }) {
+  holdText({ reason, key, announce }) {
     if (reason === "intro") return this.speechText("intro")
+    if (reason === "announce") return this.announceText(announce)
     if (reason === "item") return this.itemSpeech ? this.nameOf(key) : ""
-    const question = this.itemSpeech ? fill(this.speechText("confirm"), this.nameOf(key)) : ""
+    const question = this.itemSpeech ? this.question(key) : ""
     const explain = this.explainConfirm ? this.speechText("explain") : ""
     this.explainConfirm = false
     return [question, explain].filter(Boolean).join(" ")
+  }
+
+  // 確認の問いかけ。文字盤の「伝える」は作った文、「全部消す」は決まった問いかけ
+  question(key) {
+    if (this.kanaValue && key === kanaSequencer.OP_CLEAR) return this.speechText("clearConfirm")
+    const name = this.kanaValue && key === kanaSequencer.OP_SEND ? this.view.draft : this.nameOf(key)
+    return fill(this.speechText("confirm"), name)
+  }
+
+  // 文字盤で選んだ結果を読む文（kana_sequencer の announce）
+  announceText(announce) {
+    if (!announce) return ""
+    const charName = (char) => this.speechText("chars")?.[char] ?? char ?? ""
+    switch (announce.type) {
+      case "insert":
+        // 40 文字に届いた 1 文字なら、続けて「これ以上は入りません」
+        return [charName(announce.char), announce.full ? this.speechText("rejected")?.full : ""].filter(Boolean).join(" ")
+      case "modify":
+        return charName(announce.char)
+      case "delete":
+        return this.speechText("deleted").replaceAll("%{char}", charName(announce.char))
+      case "read":
+        return announce.text
+      case "clear":
+        return this.speechText("cleared")
+      case "rejected":
+        return this.speechText("rejected")?.[announce.reason] ?? ""
+      default:
+        return ""
+    }
   }
 
   nameOf(key) {
@@ -325,8 +381,9 @@ export default class extends Controller {
         ? entry(category)
         : { key: category.dataset.key, items: this.itemTargets.filter((item) => item.dataset.category === category.dataset.key).map(entry) }))
       : this.itemTargets.map(entry)
+    const sequencer = this.kanaValue ? { sequencer: kanaSequencer } : byCategory ? { sequencer: categorySequencer } : {}
     const created = createScanSession({
-      items, settings: this.timing, newSubmissionId: () => crypto.randomUUID(), ...(byCategory ? { sequencer: categorySequencer } : {})
+      items: this.kanaValue ? [] : items, settings: this.timing, newSubmissionId: () => crypto.randomUUID(), ...sequencer
     })
     if (!created.ok) return
     this.session = created.state
@@ -404,7 +461,13 @@ export default class extends Controller {
   }
 
   // 返事が来ない時は sendTimeoutMs（10 秒）で打ち切る。通信エラー・時間切れ・読めない返事は「届いたか不明」
-  async send({ attempt, flowItemKey, submissionId }) {
+  async send({ attempt, flowItemKey, submissionId, text }) {
+    if (this.kanaValue && !this.signedInValue) {
+      // ログインしていない時の文字盤の文は送らない。状態を進めている途中なので、ひと呼吸おいてから結果を返す
+      await null
+      this.apply({ type: "sendResult", now: performance.now(), attempt, outcome: { kind: "saved", name: text, savedToHistory: false } })
+      return
+    }
     const abort = new AbortController()
     const timeout = setTimeout(() => abort.abort(), FIXED.sendTimeoutMs)
     // 打ち切る時は、時間切れの見張りもその場で外す（fetch が打ち切りに気づいて終わるのを待たない）
@@ -421,7 +484,9 @@ export default class extends Controller {
           "Accept": "application/json",
           "X-CSRF-Token": document.querySelector("meta[name='csrf-token']")?.content ?? ""
         },
-        body: JSON.stringify({ flow_item_key: flowItemKey, submission_id: submissionId }),
+        body: JSON.stringify(text === undefined
+          ? { flow_item_key: flowItemKey, submission_id: submissionId }
+          : { kana_text: text, submission_id: submissionId }),
         signal: abort.signal
       })
       response = { status: res.status, body: await res.json().catch(() => null) }
@@ -434,8 +499,10 @@ export default class extends Controller {
   }
 
   // カテゴリから選ぶ画面の今の段（{ stage, categoryKey }）。開始前・スキャン中でない時と、1 つのカテゴリの画面では null
+  // 文字盤では { stage: rows | cells, groupKey }
   get stage() {
     const scan = this.session?.scan
+    if (scan && this.kanaValue) return { stage: scan.stage, groupKey: scan.groupKey }
     return scan?.stage ? categorySequencer.scanStage(scan) : null
   }
 
@@ -470,8 +537,12 @@ export default class extends Controller {
     }
     for (const element of this.waitReasonTargets) element.hidden = element.dataset.reason !== view.wait
 
-    // 名前は文字として入れる（HTML として解釈させない）
-    const pendingName = this.itemTargets.find((item) => item.dataset.key === view.pendingKey)?.dataset.name ?? ""
+    if (this.kanaValue) this.renderKana(view, stage)
+
+    // 名前は文字として入れる（HTML として解釈させない）。文字盤では作った文
+    const pendingName = this.kanaValue
+      ? view.draft ?? ""
+      : this.itemTargets.find((item) => item.dataset.key === view.pendingKey)?.dataset.name ?? ""
     for (const element of this.pendingNameTargets) element.textContent = pendingName
     this.doneNameTarget.textContent = view.done?.name ?? ""
     this.guestNoteTarget.hidden = !view.done || view.done.savedToHistory
@@ -486,6 +557,18 @@ export default class extends Controller {
 
     // 中身（名前など）を入れ終えて、大きさが決まってから合わせる
     this.keepInView(view)
+  }
+
+  // 文字盤だけの表示: 作っている文・いま光っている所・選んだ行・確認の問いかけ
+  renderKana(view, stage) {
+    for (const element of this.draftTargets) element.textContent = view.draft ?? ""
+    for (const element of this.fullNoteTargets) element.hidden = textLength(view.draft ?? "") < MAX_LENGTH
+    const lit = this.highlightableTargets.find((element) => element.dataset.key === view.highlightedKey)
+    for (const element of this.currentLabelTargets) element.textContent = lit?.dataset.label ?? ""
+    const groupKey = stage?.stage === "cells" ? stage.groupKey : null
+    for (const element of this.kanaGroupTargets) element.toggleAttribute("data-current", element.dataset.key === groupKey)
+    for (const element of this.boardTargets) element.dataset.kanaStage = groupKey ? "cells" : "rows"
+    for (const element of this.pendingQuestionTargets) element.hidden = element.dataset.key !== view.pendingKey
   }
 
   // いま見てほしい所が画面の外にあれば、見える所までページを動かす（本人はスクロールできない）。

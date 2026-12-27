@@ -55,9 +55,10 @@ function driver({ settings = DEFAULTS, text = "", intro = false } = {}) {
       for (let left = ms; left > 0; left -= TICK_MS) d.tick(eyePhase)
     },
     // 目を開けたまま key が光るまで進める（その時に、光っている key を選べる）
+    // 段が変わった直後（settling）は、開眼の tick を 1 回見るまで選べないので、そこまでは進める
     until(key) {
       for (let i = 0; i < 4000; i++) {
-        if (d.highlighted === key) return
+        if (d.highlighted === key && !d.state.settling) return
         d.tick()
       }
       throw new Error(`${key} が光らない`)
@@ -276,6 +277,14 @@ test("伝える: 確認に入り、「はい」で文ごと確定して止まる
   assert.equal(d.text, "みず", "送り終わるまで文は残す（空にするのは呼び出し側が次を始める時）")
 })
 
+test("伝える: 文の終わりの空白は、確定で送る文から落とす（画面の文はそのまま。サーバーも同じ決まり）", () => {
+  const d = driver({ text: `みず${SPACE}` })
+  d.type(OPS, "kana:op:send")
+  d.pick(CONFIRM_YES)
+  assert.deepEqual(d.last("confirmed"), { type: "confirmed", key: OP_SEND, text: "みず" })
+  assert.equal(d.text, `みず${SPACE}`)
+})
+
 test("伝える: 「いいえ」でも時間切れでも、文は残して 1 段目の先頭へ戻る", () => {
   const no = driver({ text: "みず" })
   no.type(OPS, "kana:op:send")
@@ -327,6 +336,16 @@ test("40 文字に届いたら、1 段目は 操作 と 記号 だけ光り、�
   d.select(BACK.key)
   d.type(OPS, "kana:op:delete")
   assert.equal(d.items.length, 12, "39 文字に戻れば全部の組が光る")
+})
+
+test("40 文字に届いた 1 文字を入れた時だけ、読む中身に full を付ける（「これ以上は入りません」を知らせる）", () => {
+  const d = driver({ text: "か".repeat(38) })
+  d.type("kana:group:sa", "kana:char:す")
+  assert.equal(d.state.announce.full, undefined, "39 文字では付けない")
+  d.type("kana:group:sa", "kana:char:す")
+  assert.deepEqual(d.state.announce, { type: "insert", char: "す", text: `${"か".repeat(38)}すす`, full: true })
+  d.type(SYMBOLS, "kana:mark:dakuten")
+  assert.equal(d.state.announce.full, undefined, "40 文字のまま変えた時は、もう一度は知らせない")
 })
 
 // ---- 画面の世代 ----
@@ -403,7 +422,7 @@ test("声: 始めの説明（intro）のあいだは何も光らせず、読み�
 function voicedPick(d, key) {
   for (let i = 0; i < 4000; i++) {
     if (d.hold) d.ended(d.hold.id)
-    if (d.highlighted === key) return d.select(key)
+    if (d.highlighted === key && !d.state.settling) return d.select(key)
     d.tick()
   }
   throw new Error(`${key} が光らない`)
@@ -474,7 +493,46 @@ test("声: 待ちの id は段が変わっても重ならない。前の段の i
 test("声: 2 段目で選んでいる最中に読み終わりが遅れても、選べる（中の順送りと同じ）", () => {
   const d = driver({ settings: VOICE })
   voicedPick(d, "kana:group:ka")
+  d.tick()
   assert.ok(d.hold)
   d.select("kana:char:か")
   assert.equal(d.text, "か")
+})
+
+// ---- 段が変わった直後 ----
+
+test("段が変わった直後は、開眼の tick を 1 回見るまで選ばない（タップ・キーで、選んでいない先頭が決まらないように）", () => {
+  const d = driver()
+  d.pick("kana:group:a")
+  assert.equal(d.highlighted, "kana:char:あ")
+  assert.equal(d.state.settling, true)
+  assert.deepEqual(d.select("kana:char:あ"), [])
+  assert.equal(d.text, "")
+  d.tick("refractory")
+  assert.equal(d.state.settling, true, "開眼でない tick では明けない")
+  d.tick()
+  assert.equal(d.state.settling, false)
+  d.select("kana:char:あ")
+  assert.equal(d.text, "あ")
+})
+
+test("始めた直後と、休止から戻る時は待たない", () => {
+  const d = driver({ text: "み" })
+  assert.equal(d.state.settling, false)
+  d.type(OPS, "kana:op:pause")
+  d.select("anything")
+  assert.equal(d.mode, "scanning")
+})
+
+test("開眼の tick で段が変わった時（2 段目で何も選ばず 1 段目へ戻った時）は、その tick では明けない", () => {
+  const d = driver()
+  d.pick("kana:group:a")
+  d.tick()
+  assert.equal(d.state.settling, false)
+  for (let i = 0; i < 4000 && d.stage === "cells"; i++) d.tick()
+  assert.equal(d.stage, "rows")
+  assert.equal(d.state.settling, true, "戻った tick が開眼でも、次の開眼を見るまでは選ばない")
+  assert.deepEqual(d.select(d.highlighted), [])
+  d.tick()
+  assert.equal(d.state.settling, false)
 })
