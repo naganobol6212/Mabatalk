@@ -20,6 +20,11 @@
 // （新しい段の scan_sequencer は世代 0 から始まり直すので、中の世代をそのまま見せると前の段と同じ番号になりうる）。
 // これで blink_switch の「画面が変わったら、開いた目を確かめ直す」がそのまま効き、
 // 前の段に向けて閉じたままの目が、次の段の決定にならない（spec/javascript/category_sequencer.test.mjs）。
+// 段が変わった直後（settling）は、開眼（eyePhase が open）の tick を 1 回見るまで、決定（select）を受け付けない。
+// まばたきで段が決まった直後は、まばたき判定が安定待ちのあいだも、新しい段の先頭がもう光っている。
+// そこへ介助者のタップ・キーが届くと、選んでいない先頭の項目・カテゴリの決定になるのを防ぐ
+// （1 つのカテゴリの画面では、選んだ直後の確認の「いいえ」は安定待ちが明けるまで光らないので、同じことは起きない）。
+// キー・タップだけの時は、押した直後の 2 度押しを入力源（key_switch）がもう捨てていて、そのあとの tick は open なので、動きは変わらない。
 // 声の待ち（hold）の id も外で通し番号にする（新しい段の待ちは id 1 から振り直されるため。
 // 呼び出し側は id が変わった時だけ読むので、同じ id だと新しい段の先頭を読まない）。
 
@@ -55,11 +60,15 @@ export function stepScan(state, input, settings) {
     return { state: follow(state, inner), events: [] }
   }
   if (input.type === "select") {
+    // 段が変わった直後は、開眼を 1 回見るまで決定を受け付けない（下の「段が変わった直後」）
+    if (state.settling) return { state, events: [] }
     const moved = changeStage(state, input.key, settings)
     if (moved) return moved
   }
   const stepped = single.stepScan(state.inner, input, settings)
-  return { state: follow(state, stepped.state), events: stepped.events }
+  const next = follow(state, stepped.state)
+  const settled = state.settling && input.type === "tick" && input.eyePhase === "open"
+  return { state: settled ? { ...next, settling: false } : next, events: stepped.events }
 }
 
 // カテゴリの段の項目（カテゴリの中身は渡さない）
@@ -86,7 +95,7 @@ function currentCategory(state) {
 function enterStage(state, stage, categoryKey, items, settings) {
   const inner = single.startScan(items, settings).state
   const next = expose({
-    ...state, stage, categoryKey, inner, holdBase: state.holdBase + state.inner.holdSeq, generation: state.generation + 1
+    ...state, stage, categoryKey, inner, holdBase: state.holdBase + state.inner.holdSeq, generation: state.generation + 1, settling: true
   })
   return { state: next, events: [{ type: "stageChanged", stage, categoryKey }, { type: "highlight", key: highlightedKey(next) }] }
 }

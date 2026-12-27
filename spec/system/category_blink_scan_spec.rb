@@ -17,7 +17,7 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
   CATEGORY_CLOSED_SCORE = 0.9
   CATEGORY_CALIBRATION = { eye: "both", open: 0.05, closed: 0.9, closeThreshold: 0.6, openThreshold: 0.25 }.freeze
 
-  let!(:body) { create(:message_category, user: nil, name: "体調", kana: "たいちょう", position: 1) }
+  let!(:body) { create(:message_category, user: nil, name: "からだ", kana: "からだ", position: 1) }
   let!(:drink) { create(:message_category, user: nil, name: "のみもの", kana: "のみもの", position: 2) }
   let!(:pain) { create(:flow_item, message_category: body, user: nil, name: "いたい", kana: "いたい", position: 1) }
   let!(:hard) { create(:flow_item, message_category: body, user: nil, name: "くるしい", kana: "くるしい", position: 2) }
@@ -171,9 +171,9 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
     expect(visible_keys).to eq([ category_key(body), category_key(drink), "scan:pause" ])
 
     select_when_highlighted(category_key(body))
-    # 確認なしで、体調の項目の段へ。見えるのは体調の項目・「カテゴリへ戻る」・「休止」だけ
+    # 確認なしで、からだの項目の段へ。見えるのはからだの項目・「カテゴリへ戻る」・「休止」だけ
     expect(page).to have_css(highlighted(pain.key), wait: 5)
-    expect(page).to have_no_content(t("confirm_question_html", name: "体調"), wait: 0)
+    expect(page).to have_no_content(t("confirm_question_html", name: "からだ"), wait: 0)
     expect(visible_keys).to eq([ pain.key, hard.key, back_key(body), "scan:pause:#{body.key}" ])
 
     select_when_highlighted(hard.key)
@@ -227,18 +227,18 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
     page.execute_script("window.autoEndSpeech = false")
     click_button t("start")
     expect(page).to have_css(highlighted(category_key(body)))
-    expect(spoken_texts).to eq([ "体調" ])
-    # 読み終わるまでは「体調」のまま（今までなら 1.8 秒で次へ移る）
+    expect(spoken_texts).to eq([ "からだ" ])
+    # 読み終わるまでは「からだ」のまま（今までなら 1.8 秒で次へ移る）
     sleep 2.2
     expect(page).to have_css(highlighted(category_key(body)), wait: 0)
     page.execute_script("window.endSpeech()")
     expect(page).to have_css(highlighted(category_key(drink)), wait: 5)
-    expect(spoken_texts).to eq([ "体調", "のみもの" ])
+    expect(spoken_texts).to eq([ "からだ", "のみもの" ])
 
     page.execute_script("window.endSpeech(); window.autoEndSpeech = true")
     click_button t("item_speech.label")
     expect(page).to have_css(highlighted(category_key(body)), wait: 10)
-    expect(spoken_texts).to eq([ "体調", "のみもの" ])
+    expect(spoken_texts).to eq([ "からだ", "のみもの" ])
   end
 
   it "項目の段で画面が隠れて戻ると、カテゴリの段の先頭からやり直す" do
@@ -324,6 +324,37 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
       expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
       expect(page).to have_css(highlighted(category_key(body)), wait: 10)
       expect(stayed_on_page?).to be(true)
+    end
+
+    it "始めに、はじめにカテゴリが光ることを読む（カメラ欄の案内も同じ）" do
+      start_camera_scan
+      expect(page).to have_css(highlighted(category_key(body)), wait: 5)
+      expect(spoken_texts.first).to eq(t("speech.categories_intro"))
+      expect(spoken_texts).not_to include(t("speech.intro"))
+    end
+
+    # まばたきでカテゴリが決まった瞬間に、介助者のキー（タップ）が少し遅れて届いても、項目の段の先頭を選ばない
+    it "まばたきでカテゴリが決まった直後（安定待ちの間）のキーは、項目の段の決定にならない" do
+      start_camera_scan
+
+      wait_for_fresh_highlight(category_key(drink))
+      # 項目の段の先頭が光ったら、その場で（まばたき側の安定待ちの間に）キーを 1 回押す
+      page.execute_script(<<~JS, highlighted(tea.key))
+        const selector = arguments[0]
+        const watch = setInterval(() => {
+          if (!document.querySelector(selector)) return
+          clearInterval(watch)
+          window.pressedAt = performance.now()
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }))
+        }, 5)
+        window.fakeCamera.score = 0.9
+        setTimeout(() => { window.fakeCamera.score = 0.05 }, 1000)
+      JS
+      expect(page).to have_css(highlighted(back_key(drink)), wait: 10)
+      expect(page.evaluate_script("window.pressedAt")).to be_a(Numeric)
+      # 確認に入っていれば「いいえ」が光っている（確認が時間切れで戻ったあとでも、光った記録は残る）
+      expect(lit_keys).not_to include("confirm:no", "confirm:yes")
+      expect(MessageLog.count).to eq(0)
     end
 
     it "長いまばたきで「カテゴリへ戻る」を選べる（確認は出ない）" do

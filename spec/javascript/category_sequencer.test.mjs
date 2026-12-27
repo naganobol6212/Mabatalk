@@ -185,6 +185,7 @@ test("pauseScan（カメラが止まった時）は、今の段のまま休止�
 test("段を変えるのは、光らせている時の選択だけ。確認中・休止中に別の段の key が届いても段は変わらない", () => {
   const d = seq()
   d.select("category:body")
+  d.tick()
   d.select("pain")
   assert.equal(d.state.mode, "confirming")
   d.select("back:body")
@@ -195,6 +196,34 @@ test("段を変えるのは、光らせている時の選択だけ。確認中�
   d.select("category:drink")
   assert.equal(d.stage, "item")
   assert.equal(d.categoryKey, "category:body")
+})
+
+test("段が変わった直後は、開眼の tick を 1 回見るまで決定を受け付けない（まばたきの安定待ちの間に届いたタップ・キーで選ばない）", () => {
+  const d = seq()
+  d.select("category:body")
+  // まばたきの安定待ちの間（eyePhase が open でない tick）は、まだ受け付けない
+  d.step({ type: "tick", now: 100, eyePhase: "refractory" })
+  d.select("pain")
+  assert.equal(d.state.mode, "scanning")
+  assert.equal(d.highlighted, "pain")
+  // 開眼を 1 回見たら受け付ける
+  d.step({ type: "tick", now: 150, eyePhase: "open" })
+  d.select("pain")
+  assert.equal(d.state.mode, "confirming")
+  assert.equal(d.state.pendingKey, "pain")
+})
+
+test("「カテゴリへ戻る」の直後も、開眼の tick を 1 回見るまで、先頭のカテゴリを選ばない", () => {
+  const d = seq()
+  d.select("category:body")
+  d.until(() => d.highlighted === "back:body")
+  d.select()
+  assert.equal(d.stage, "category")
+  d.select("category:body")
+  assert.equal(d.stage, "category")
+  d.tick()
+  d.select("category:body")
+  assert.equal(d.stage, "item")
 })
 
 test("始めの説明（intro）のあいだは、カテゴリを選んでも段は変わらない", () => {
@@ -349,6 +378,32 @@ test("つないだ時: カテゴリの段で閉じていた目は、そのあい
   assert.equal(d.count("select"), 0, "目の決定は 1 回も出ない")
   assert.equal(d.count("confirmStarted"), 0)
   assert.equal(d.highlighted, "pain")
+})
+
+test("つないだ時: まばたきでカテゴリが決まった直後（安定待ちの間）のタップ・キーは、項目の段の決定にならない。目を開けて安定待ちが明けたあとは選べる", () => {
+  const d = driver()
+  const at = selectBodyByBlink(d)
+  assert.equal(d.phase, "refractory")
+  d.press(at + 50)
+  assert.equal(d.mode, "scanning")
+  assert.equal(d.count("confirmStarted"), 0)
+  d.run(at + 50, at + 900, OPEN)
+  assert.equal(d.phase, "open")
+  assert.equal(d.highlighted, "pain")
+  d.press(at + 950)
+  assert.equal(d.mode, "confirming")
+})
+
+test("つないだ時: まばたきで「カテゴリへ戻る」が決まった直後のタップ・キーは、先頭のカテゴリの決定にならない", () => {
+  const d = driver()
+  const at = selectBodyByBlink(d)
+  const lit = d.openUntil(at + FRAME_MS, () => d.highlighted === "back:body")
+  d.run(lit + FRAME_MS, lit + 850, CLOSED)
+  d.frame(lit + 900, OPEN)
+  assert.equal(d.stage, "category")
+  d.press(lit + 950)
+  assert.equal(d.stage, "category")
+  assert.equal(d.highlighted, "category:body")
 })
 
 test("つないだ時: カテゴリの段で撮った閉じた目の結果が、項目の段に移ったあとに届いても捨てる", () => {

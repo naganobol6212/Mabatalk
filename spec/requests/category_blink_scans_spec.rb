@@ -2,10 +2,11 @@ require 'rails_helper'
 
 # カテゴリから選ぶまばたきスキャン画面（カテゴリ → 項目の 2 段）。入口はカテゴリ一覧の上。
 # 1 つのカテゴリの画面（blink_scans_spec.rb）と同じ決まり（CSP・GA を出さない・Turbo を使わない・no-store）で出す。
+# 名前は種データ（db/seeds.rb の「体調」など）と重ならない物にする（種データ入りのテスト DB でも、名前の重なりで落ちない）。
 RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :request do
   let(:user) { create(:user) }
   let(:other_user) { create(:user) }
-  let!(:body) { create(:message_category, user: nil, name: "体調", position: 1) }
+  let!(:body) { create(:message_category, user: nil, name: "からだ", position: 1) }
   let!(:drink) { create(:message_category, user: nil, name: "のみもの", position: 2) }
   let!(:pain) { create(:flow_item, message_category: body, user: nil, name: "いたい", position: 1) }
   let!(:hard) { create(:flow_item, message_category: body, user: nil, name: "くるしい", position: 2) }
@@ -44,7 +45,7 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
 
         expect(response).to have_http_status(:ok)
         expect(categories).to eq([
-          [ "category:#{body.key}", "体調", nil ],
+          [ "category:#{body.key}", "からだ", nil ],
           [ "category:#{drink.key}", "のみもの", nil ],
           [ "scan:pause", scan_t("pause_item"), "pause" ]
         ])
@@ -76,6 +77,15 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
         expect(response.body).not_to include(empty.key, only_private.key)
       end
 
+      it "ほかの人のカテゴリは、中に共有の項目があっても出ない（カテゴリの側でも絞る）" do
+        others = create(:message_category, user: other_user, icon_color: "gray", name: "他人のカテゴリ")
+        shared_in_others = create(:flow_item, message_category: others, user: nil, name: "他人のカテゴリの共有項目")
+
+        get blink_scan_message_categories_path
+
+        expect(response.body).not_to include("他人のカテゴリ", others.key, shared_in_others.key)
+      end
+
       it "どのカテゴリにも項目が無い時は、始められない（その旨を出し、開始ボタンも光らせる物も出さない）" do
         FlowItem.delete_all
 
@@ -105,6 +115,37 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
         expect(items_of(body)).to eq(stage_items(body, pain, hard, mine_in_shared))
         expect(items_of(own)).to eq(stage_items(own, own_item))
         expect(response.body).not_to include("他人のカテゴリ", "他人の秘密の項目")
+      end
+
+      it "ほかの人のカテゴリは、中に共有の項目があっても出ない（カテゴリの側でも絞る）" do
+        others = create(:message_category, user: other_user, icon_color: "gray", name: "他人のカテゴリ")
+        shared_in_others = create(:flow_item, message_category: others, user: nil, name: "他人のカテゴリの共有項目")
+
+        get blink_scan_message_categories_path
+
+        expect(response.body).not_to include("他人のカテゴリ", others.key, shared_in_others.key)
+      end
+    end
+
+    describe "始めの読み上げとカメラ欄の案内（カテゴリの段に合う文）" do
+      def speech_value
+        JSON.parse(page.at_css("[data-controller~='scan']")["data-scan-speech-value"])
+      end
+
+      it "カテゴリから選ぶ画面は、はじめにカテゴリが光ることを伝える文にする" do
+        get blink_scan_message_categories_path
+
+        expect(speech_value["intro"]).to eq(scan_t("speech.categories_intro"))
+        expect(page.at_css("[data-controller~='camera-switch']").text).to include(scan_t("camera.categories_how_to_select"))
+        expect(page.at_css("[data-controller~='camera-switch']").text).not_to include(scan_t("camera.how_to_select"))
+      end
+
+      it "1 つのカテゴリの画面の文は変えない" do
+        get message_category_blink_scan_path(body)
+
+        expect(speech_value["intro"]).to eq(scan_t("speech.intro"))
+        expect(page.at_css("[data-controller~='camera-switch']").text).to include(scan_t("camera.how_to_select"))
+        expect(response.body).not_to include(scan_t("speech.categories_intro"))
       end
     end
 
@@ -189,6 +230,16 @@ RSpec.describe "カテゴリから選ぶまばたきスキャン画面", type: :
       get message_categories_path
 
       expect(entry_link["data-turbo"]).to eq("false")
+    end
+
+    it "ゲストから見える項目が 1 つも無い時（ほかの人の項目だけ）は出さない（入口の判定でも項目を絞る）" do
+      FlowItem.delete_all
+      create(:flow_item, message_category: body, user: other_user, icon_color: "gray")
+
+      get message_categories_path
+
+      expect(response).to have_http_status(:ok)
+      expect(entry_link).to be_nil
     end
 
     it "どのカテゴリにも項目が無い時は出さない" do

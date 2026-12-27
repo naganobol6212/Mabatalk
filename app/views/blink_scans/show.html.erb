@@ -30,7 +30,7 @@
       <div class="w-full flex flex-col items-center gap-6"
            data-controller="scan"
            data-scan-url-value="<%= message_logs_path %>"
-           data-scan-speech-value="<%= { intro: t(".speech.intro"), confirm: t(".speech.confirm", name: "%{name}"), explain: t(".confirm_blink_hint"),
+           data-scan-speech-value="<%= { intro: by_category ? t(".speech.categories_intro") : t(".speech.intro"), confirm: t(".speech.confirm", name: "%{name}"), explain: t(".confirm_blink_hint"),
                                          saved: t(".speech.saved", name: "%{name}"), unsure: t(".speech.unsure", name: "%{name}") }.to_json %>"
            data-scan-highlight-class="ring-8 ring-amber-600 scale-105 shadow-xl"
            data-scan-waiting-class="outline-8 outline-dotted outline-amber-600"
@@ -85,7 +85,7 @@
           <video class="w-40 rounded-xl -scale-x-100 bg-stone-900" data-camera-switch-target="video" playsinline muted autoplay hidden></video>
 
           <div class="w-full flex flex-col items-center gap-4" data-camera-switch-target="panel" data-steps="ready" hidden>
-            <p class="text-xl font-bold text-stone-900"><%= t(".camera.how_to_select") %></p>
+            <p class="text-xl font-bold text-stone-900"><%= by_category ? t(".camera.categories_how_to_select") : t(".camera.how_to_select") %></p>
             <p class="text-base text-stone-700"><%= t(".camera.privacy") %></p>
             <button type="button" class="btn btn-lg bg-amber-700 hover:bg-amber-800 active:bg-amber-800 border-amber-700 hover:border-amber-800 text-white focus-visible:outline-amber-800 text-xl" data-action="camera-switch#soundCheck"><%= t(".camera.sound_check") %></button>
             <label class="label cursor-pointer gap-2 text-base text-stone-700">

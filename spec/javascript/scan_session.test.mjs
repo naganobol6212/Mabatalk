@@ -1342,6 +1342,15 @@ test("2 段: 項目の段でカメラが止まると、その段のまま休止�
   assert.equal(d.highlighted, "a")
 })
 
+test("2 段: カテゴリの名前の読み終わりを返したら、上限まで待たずに、光る時間（3000ms）のあと次のカテゴリへ進む", () => {
+  const d = categoryDriver({ voice: true })
+  d.start()
+  d.voiceEnded(d.view.voiceHold.id)
+  assert.equal(d.view.voiceHold, null)
+  d.run(0, 3050)
+  assert.equal(d.highlighted, "category:drink")
+})
+
 test("2 段: 声の待ちは、カテゴリの段ではカテゴリの key、項目の段の先頭では項目の key を読む（待ちの id は変わる）", () => {
   const d = categoryDriver({ voice: true })
   d.start()
