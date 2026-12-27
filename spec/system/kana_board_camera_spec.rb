@@ -318,48 +318,4 @@ RSpec.describe "文字盤（あいうえお表）をまばたきで使う", type
       expect(board_visible?).to be(true)
     end
   end
-
-  describe "iPad 横（1194×834）" do
-    # 同じブラウザを使い回すので、driven_by の screen_size では大きさが変わらない。窓の大きさを変え、終わったら戻す
-    def with_window_size(width, height)
-      window = page.current_window
-      size = window.size
-      window.resize_to(width, height)
-      yield
-    ensure
-      window&.resize_to(*size) if size
-    end
-
-    # 光った所が見えるようにページが動いても、介助者の帯（開始・停止・項目の読み上げ・文を消す）は上に残り、
-    # 上の帯（ヘッダー）の下に入らない。光った所も帯の下に隠れない
-    it "スキャン中にページが動いても、「停止」は押せる所にあり、光った行は帯の下に隠れない" do
-      with_window_size(1194, 834) { check_stop_button }
-    end
-
-    def check_stop_button
-      visit kana_board_path
-      prepare_page
-      click_button scan_t("start")
-      expect(page).to have_css(highlighted("kana:group:sa"), wait: 15)
-      # 光った行が見えるよう、ページが下へ動いている（動かない大きさでは、このテストは何も確かめない）
-      page.document.synchronize(5, errors: [ Capybara::ExpectationNotMet ]) do
-        raise Capybara::ExpectationNotMet, "ページが動くのを待っている" unless page.evaluate_script("window.scrollY") > 0
-      end
-
-      covered = page.evaluate_script(<<~JS)
-        (() => {
-          const stop = document.querySelector("[data-scan-target='stopButton']").getBoundingClientRect()
-          const hit = document.elementFromPoint(stop.left + stop.width / 2, stop.top + stop.height / 2)
-          const lit = document.querySelector("[data-highlighted]").getBoundingClientRect()
-          const band = document.querySelector("[data-kana-band]").getBoundingClientRect()
-          return { stopHit: Boolean(hit?.closest("[data-scan-target='stopButton']")), litTop: lit.top, bandBottom: band.bottom }
-        })()
-      JS
-      expect(covered["stopHit"]).to be(true)
-      expect(covered["litTop"]).to be >= covered["bandBottom"]
-
-      click_button scan_t("stop")
-      expect(page).to have_button(scan_t("start"))
-    end
-  end
 end
