@@ -19,8 +19,8 @@ const ITEMS = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "pause", kind: "
 const TICK_MS = 50
 const SAVED = { kind: "saved", name: "おちゃ", savedToHistory: true }
 
-function driver({ items = ITEMS, overrides = {} } = {}) {
-  const settings = timingSettings(overrides)
+function driver({ items = ITEMS, overrides = {}, voice = false } = {}) {
+  const settings = { ...timingSettings(overrides), voice }
   let ids = 0
   const created = createScanSession({ items, settings, newSubmissionId: () => `id-${++ids}` })
   assert.equal(created.ok, true)
@@ -41,7 +41,11 @@ function driver({ items = ITEMS, overrides = {} } = {}) {
     get highlighted() { return d.view.highlightedKey },
     get sends() { return effects.filter((effect) => effect.type === "send") },
     get announces() { return effects.filter((effect) => effect.type === "announce") },
-    start() { return apply({ type: "start" }) },
+    start(options = {}) { return apply({ type: "start", ...options }) },
+    voiceStarted(id, maxMs) { return apply({ type: "voiceStarted", id, maxMs }) },
+    voiceEnded(id) { return apply({ type: "voiceEnded", id }) },
+    announceStarted(now, maxMs) { return apply({ type: "announceStarted", now, maxMs }) },
+    announceEnded() { return apply({ type: "announceEnded" }) },
     stop() { return apply({ type: "stop" }) },
     suspend() { return apply({ type: "suspend" }) },
     resume() { return apply({ type: "resume" }) },
@@ -252,22 +256,79 @@ test("ゲストの記録（履歴に残らない）も完了表示になり、�
   assert.deepEqual(d.view.done, { name: "おちゃ", savedToHistory: false })
 })
 
-test("「はい」で決まった時に、選んだ定型文を読み上げる合図（announce）を 1 回だけ出す。送信より前に出す", () => {
-  const d = driver()
-  sending(d)
-  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b" }])
-  const kinds = d.effects.map((effect) => effect.type).filter((type) => type === "announce" || type === "send")
-  assert.deepEqual(kinds, ["announce", "send"])
-})
-
-test("読み上げの合図は記録の成否と関係ない。送り直し・完了・「確認できません」では出し直さない", () => {
+test("記録できた返事が 2 秒以内に届いたら、その時に「伝えました」の合図（announce saved）を 1 回だけ出す。決めた時にはまだ出さない", () => {
   const d = driver()
   const yesAt = sending(d)
-  d.result(yesAt + 10000, { kind: "unknown" })
+  assert.deepEqual(d.announces, [])
+  d.run(yesAt + 50, yesAt + 1500)
+  assert.deepEqual(d.announces, [])
+  d.result(yesAt + 1600, SAVED)
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "saved" }])
+  d.run(yesAt + 1650, yesAt + 9000)
+  assert.equal(d.announces.length, 1)
+})
+
+test("返事が 2 秒たっても届かなければ「伝えています」の合図（announce unsure）を出す。あとで記録できても、もう出さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.run(yesAt + 50, yesAt + 1950)
+  assert.deepEqual(d.announces, [])
+  d.tick(yesAt + 2000)
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+  d.run(yesAt + 2050, yesAt + 3000)
+  d.result(yesAt + 3100, SAVED)
+  assert.equal(d.screen, "done")
+  assert.equal(d.announces.length, 1)
+})
+
+test("2 秒より前に「届いたか分からない」・介助者を呼ぶ返事が来たら、その時に「伝えています」を出す。送り直して記録できても出し直さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.result(yesAt + 500, { kind: "unknown" })
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
   d.retry()
   d.result(yesAt + 20000, SAVED)
   d.run(yesAt + 20050, yesAt + 30000)
   assert.equal(d.announces.length, 1)
+
+  const halted = driver()
+  const haltYes = sending(halted)
+  halted.result(haltYes + 300, { kind: "halt", reason: "conflict" })
+  assert.deepEqual(halted.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+})
+
+test("送信中に停止した時は、どちらの合図も出さない（声は止める）", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.stop()
+  d.run(yesAt + 50, yesAt + 5000)
+  assert.deepEqual(d.announces, [])
+})
+
+test("送信中に画面が隠れたら、隠れている間は合図を出さず、戻って「確認できません」を出す時に「伝えています」を 1 回だけ出す。送り直して記録できても出し直さない", () => {
+  const d = driver()
+  const yesAt = sending(d)
+  d.suspend()
+  d.run(yesAt + 50, yesAt + 5000)
+  assert.deepEqual(d.announces, [], "隠れている間はだれも聞いていないので出さない")
+  d.resume()
+  assert.equal(d.screen, "unknown")
+  assert.deepEqual(d.announces, [{ type: "announce", flowItemKey: "b", outcome: "unsure" }])
+  d.suspend()
+  d.resume()
+  d.retry()
+  d.result(yesAt + 6000, SAVED)
+  assert.equal(d.screen, "done")
+  assert.equal(d.announces.length, 1)
+
+  // 2 秒たって「伝えています」を読んだあとに隠れた時は、戻っても読み直さない
+  const late = driver()
+  const lateYes = sending(late)
+  late.run(lateYes + 50, lateYes + 2100)
+  assert.equal(late.announces.length, 1)
+  late.suspend()
+  late.resume()
+  assert.equal(late.announces.length, 1)
 })
 
 test("「いいえ」で取り消した時・確認の時間切れでは、読み上げの合図を出さない", () => {
@@ -1083,4 +1144,115 @@ test("カメラが止まった: 止まっている時（idle）に届いても�
   d.start()
   assert.equal(d.screen, "scanning")
   assert.equal(d.view.cameraLost, false)
+})
+
+// ---- 声（settings.voice）。待ち（voiceHold）を画面側へ見せ、読み始め・読み終わりを受け取る ----
+test("声: スキャン中は今の待ち（voiceHold）を見せる。項目なら光っている key、確認なら選んだ key、始めの説明なら key なし", () => {
+  const d = driver({ voice: true })
+  assert.equal(d.view.voiceHold, null)
+  d.start({ intro: true })
+  assert.equal(d.highlighted, null)
+  assert.deepEqual({ ...d.view.voiceHold, id: 0 }, { id: 0, reason: "intro", key: null })
+  d.voiceEnded(d.view.voiceHold.id)
+  d.tick(0)
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.view.voiceHold.reason, "item")
+  assert.equal(d.view.voiceHold.key, "a")
+  d.voiceEnded(d.view.voiceHold.id)
+  d.run(50, 3000)
+  d.press(3100)
+  assert.equal(d.screen, "confirming")
+  assert.equal(d.view.voiceHold.reason, "confirm")
+  assert.equal(d.view.voiceHold.key, "b")
+})
+
+test("声: 読み終わるまで次の項目へ進まず、上限（maxMs）を過ぎたら進む。読み終わりを返せば、すぐ次へ進める", () => {
+  const d = driver({ voice: true })
+  d.start()
+  d.voiceStarted(d.view.voiceHold.id, 5000)
+  d.run(0, 4950)
+  assert.equal(d.highlighted, "a")
+  d.run(5000, 5050)
+  assert.equal(d.highlighted, "b")
+  d.voiceStarted(d.view.voiceHold.id, 8000)
+  d.run(5100, 7500)
+  assert.equal(d.highlighted, "b")
+  d.voiceEnded(d.view.voiceHold.id)
+  d.tick(7550)
+  assert.equal(d.highlighted, "c")
+})
+
+test("声: 開始（start）に intro を付けた時だけ、始めの説明を読んでから光らせる。画面が隠れて戻った時・完了のあとは付けない", () => {
+  const d = driver({ voice: true })
+  d.start({ intro: true })
+  assert.equal(d.view.voiceHold.reason, "intro")
+  d.suspend()
+  d.resume()
+  assert.equal(d.highlighted, "a")
+  assert.equal(d.view.voiceHold.reason, "item")
+})
+
+test("声: 止めている・送信中・完了表示のあいだは、待ちを見せない", () => {
+  const d = driver({ voice: true })
+  const yesAt = (() => {
+    d.start()
+    for (let t = 0; d.highlighted !== "b"; t += TICK_MS) {
+      if (d.view.voiceHold) d.voiceEnded(d.view.voiceHold.id)
+      d.tick(t)
+      if (t > 20000) throw new Error("b が光らない")
+    }
+    return 0
+  })()
+  assert.equal(yesAt, 0)
+  d.stop()
+  assert.equal(d.view.voiceHold, null)
+})
+
+// ---- 完了表示から先頭へ戻る時、決まった時の読み上げ（announce）を先頭の声で切らない ----
+test("完了表示: 決まった時の読み上げが続いている間は、完了の時間（4000ms）を過ぎても先頭へ戻らない。読み終わったら戻る", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 9000)
+  d.run(yesAt + 250, yesAt + 6000)
+  assert.equal(d.screen, "done", "読んでいる間は先頭を光らせない（先頭の名前の声も出さない）")
+  assert.equal(d.view.voiceHold, null)
+  d.announceEnded()
+  d.tick(yesAt + 6050)
+  assert.equal(d.screen, "scanning")
+  assert.equal(d.highlighted, "a")
+})
+
+test("完了表示: 読み終わりが届かなくても、上限（読み始めから maxMs）で先頭へ戻る", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 6000)
+  d.run(yesAt + 250, yesAt + 6150)
+  assert.equal(d.screen, "done")
+  d.tick(yesAt + 6200)
+  assert.equal(d.screen, "scanning")
+})
+
+test("完了表示: 読み上げが早く終わった時は、今までどおり 4000ms で戻る。次の完了表示に前の読み上げの待ちを持ち越さない", () => {
+  const d = driver({ voice: true })
+  const yesAt = sending(d)
+  d.result(yesAt + 200, SAVED)
+  d.announceStarted(yesAt + 200, 3000)
+  d.announceEnded()
+  d.run(yesAt + 250, yesAt + 4150)
+  assert.equal(d.screen, "done")
+  d.tick(yesAt + 4200)
+  assert.equal(d.screen, "scanning")
+
+  // 読み終わりが届かないまま止めた・戻った読み上げの待ちは、次へ持ち越さない
+  const e = driver()
+  const eYes = sending(e)
+  e.result(eYes + 200, SAVED)
+  e.announceStarted(eYes + 200, 60000)
+  e.stop()
+  const again = sending(e, eYes + 1000)
+  e.result(again + 200, SAVED)
+  e.run(again + 250, again + 4200)
+  assert.equal(e.screen, "scanning")
 })

@@ -562,7 +562,8 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
       expect(page).to have_content(t("sending_html", name: "おちゃ"))
       wait_until_first_request_is_answered
-      expect(running_timers).to eq(clocks: 0, longWaits: 1)
+      # 送信中も時計は 1 本回る（返事が 2 秒来ない時に「伝えています」を読むため）
+      expect(running_timers).to eq(clocks: 1, longWaits: 1)
 
       hide_page
       expect(page.evaluate_script("window.firstSendSignal.aborted")).to be(true)
@@ -599,7 +600,8 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
       expect(page).to have_content(t("sending_html", name: "おちゃ"))
       wait_until_first_request_is_answered
-      expect(running_timers).to eq(clocks: 0, longWaits: 1)
+      # 送信中も時計は 1 本回る（返事が 2 秒来ない時に「伝えています」を読むため）
+      expect(running_timers).to eq(clocks: 1, longWaits: 1)
       page.execute_script(<<~JS)
         window.scanErrors = []
         window.addEventListener("error", (event) => window.scanErrors.push(String(event.message)))
@@ -697,18 +699,44 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
   # （ふだんは端末の中の日本語の声が 1 つある。偽の声を指定できるよう、SpeechSynthesisUtterance も偽物にする）
   LOCAL_JA_VOICE = { lang: "ja-JP", name: "Kyoko", localService: true }.freeze
 
-  # error を渡すと、読み始めたあとに読み上げが失敗した（utterance.onerror に { error } が届いた）ことにする
-  def install_speech(voices: [ LOCAL_JA_VOICE ], error: nil)
-    page.execute_script(<<~JS, voices, error)
-      const [voices, error] = arguments
+  # 本物に近い偽の声: 読んでいる間は speechSynthesis.speaking が true。cancel() は読みかけの声を止め、その声に
+  # onerror（interrupted）を届ける（止めた回数は speechCancels、止められた文は interrupted に控える）。
+  # error を渡すと、読み始めたあとに読み上げが失敗した（utterance.onerror に { error } が届いた）ことにする。
+  # ふだんは 100ms で読み終わる（onend）。ms_per_char を渡すと 1 文字その時間で読み終わる。
+  # auto_end: false なら、end_speech を呼ぶまで読み終わらない
+  def install_speech(voices: [ LOCAL_JA_VOICE ], error: nil, auto_end: true, ms_per_char: nil)
+    page.execute_script(<<~JS, voices, error, auto_end, ms_per_char)
+      const [voices, error, autoEnd, msPerChar] = arguments
       window.spoken = []
       window.speechCancels = 0
+      window.interrupted = []
+      let current = null
       window.SpeechSynthesisUtterance = class { constructor(text) { this.text = text } }
+      Object.defineProperty(speechSynthesis, "speaking", { configurable: true, get: () => current !== null })
+      Object.defineProperty(speechSynthesis, "pending", { configurable: true, get: () => false })
+      speechSynthesis.resume = () => {}
       speechSynthesis.getVoices = () => voices
-      speechSynthesis.cancel = () => { window.speechCancels++ }
+      // 読んでいる声を終わらせ、その声に知らせる（もう別の声に替わっていたら何もしない）
+      const finish = (utterance, notify) => {
+        if (current?.utterance !== utterance) return
+        clearTimeout(current.timer)
+        current = null
+        notify()
+      }
+      window.endSpeech = () => { const utterance = current?.utterance; if (utterance) finish(utterance, () => utterance.onend?.({})) }
+      speechSynthesis.cancel = () => {
+        window.speechCancels++
+        const utterance = current?.utterance
+        if (!utterance) return
+        window.interrupted.push(utterance.text)
+        finish(utterance, () => utterance.onerror?.({ error: "interrupted" }))
+      }
       speechSynthesis.speak = (utterance) => {
         window.spoken.push({ text: utterance.text, lang: utterance.lang, voice: utterance.voice?.name ?? null, cancelsBefore: window.speechCancels })
-        if (error) setTimeout(() => utterance.onerror?.({ error }), 50)
+        current = { utterance, timer: null }
+        const duration = msPerChar ? [...utterance.text].length * msPerChar : 100
+        if (error) current.timer = setTimeout(() => finish(utterance, () => utterance.onerror?.({ error })), 50)
+        else if (autoEnd) current.timer = setTimeout(() => finish(utterance, () => utterance.onend?.({})), duration)
       }
     JS
   end
@@ -717,8 +745,77 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
     page.evaluate_script("window.spoken")
   end
 
-  describe "選んだ文の読み上げ" do
-    it "「はい」で決まると、記録の成否と関係なく、前の読み上げを止めてから ja-JP で 1 回読む。送り直しでは読まず、「もう一度読む」で読み直す" do
+  def spoken_texts
+    spoken.map { |utterance| utterance["text"] }
+  end
+
+  def end_speech
+    page.execute_script("window.endSpeech()")
+  end
+
+  def interrupted
+    page.evaluate_script("window.interrupted")
+  end
+
+  # 読み上げが届くまで待つ（前の声を止めた時は FIXED.speechAfterCancelMs 空けてから読むので、少し遅れる）
+  # （RSpec の期待外れは StandardError ではないので、Capybara の synchronize では繰り返されない。自分で 5 秒まで繰り返す）
+  def eventually_spoken
+    deadline = Time.now + 5
+    begin
+      yield
+    rescue RSpec::Expectations::ExpectationNotMetError
+      raise if Time.now > deadline
+      sleep 0.05
+      retry
+    end
+  end
+
+  def speech(key, **options)
+    t("speech.#{key}", **options)
+  end
+
+  describe "スキャン中の読み上げ（キー・タップの時）" do
+    it "光るたびに項目の名前を読む（「休止」も）。確認では「〇〇を伝えますか？」「いいえ」「はい」を読む。目を閉じる説明は読まない" do
+      open_scan
+      install_speech
+      click_button t("start")
+      expect(page).to have_css(highlighted("scan:pause"), wait: 15)
+      expect(spoken_texts.first(3)).to eq([ "おちゃ", "みず", t("pause_item") ])
+      expect(spoken.first).to include("lang" => "ja-JP", "voice" => "Kyoko")
+
+      choose_tea
+      expect(page).to have_css(highlighted("confirm:yes"), wait: 10)
+      expect(spoken_texts).to include(speech("confirm", name: "おちゃ"), t("no"), t("yes"))
+      expect(spoken_texts).not_to include(speech("intro"), t("confirm_blink_hint"))
+    end
+
+    it "名前を読み終わるまで、次の項目へ進まない。読み終われば進む" do
+      open_scan
+      install_speech(auto_end: false)
+      click_button t("start")
+      expect(page).to have_css(highlighted(tea.key))
+      # 今までなら 1.8 秒で「みず」へ移る。読み終わるまでは「おちゃ」のまま（1 周して戻ったのと取り違えないよう、待たずに見る）。
+      # 読み終わりが届かない時の上限（「おちゃ」は 2.75 秒）より前に見る
+      4.times do
+        sleep 0.6
+        expect(page).to have_css(highlighted(tea.key), wait: 0)
+      end
+      end_speech
+      expect(page).to have_css(highlighted(water.key), wait: 5)
+    end
+
+    it "記録できたと分かってから「〇〇を伝えました」と読む。「もう一度読む」も同じ文" do
+      start_scan
+      install_speech
+      send_tea
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      eventually_spoken { expect(spoken_texts).to include(speech("saved", name: "おちゃ")) }
+      expect(spoken_texts).not_to include(speech("unsure", name: "おちゃ"))
+      click_button t("announce_again")
+      eventually_spoken { expect(spoken_texts.count(speech("saved", name: "おちゃ"))).to eq(2) }
+    end
+
+    it "返事が届かない時は「伝えました」とは言わず、「〇〇と伝えています。介助者の方は…」を 1 回だけ読む。送り直して記録できても読み直さない" do
       start_scan
       install_speech
       page.execute_script(<<~JS)
@@ -733,18 +830,116 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       send_tea
 
       expect(page).to have_content(t("unknown.title"), wait: 10)
-      expect(spoken).to eq([ { "text" => "おちゃ", "lang" => "ja-JP", "voice" => "Kyoko", "cancelsBefore" => 1 } ])
+      unsure = speech("unsure", name: "おちゃ")
+      eventually_spoken { expect(spoken_texts.count(unsure)).to eq(1) }
+      expect(spoken.find { |utterance| utterance["text"] == unsure }).to include("lang" => "ja-JP", "voice" => "Kyoko")
       expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
 
       click_button t("announce_again")
-      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ おちゃ])
+      eventually_spoken { expect(spoken_texts.count(unsure)).to eq(2) }
 
       click_button t("unknown.retry")
       expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
-      expect(spoken.size).to eq(2)
+      expect(spoken_texts).not_to include(speech("saved", name: "おちゃ"))
+      expect(spoken_texts.count(unsure)).to eq(2)
     end
 
-    it "日本語の声が無い時は読まず、選んだ文を大きく出す。スキャンに戻ると消える" do
+    it "返事が 2 秒たっても来ない時は「伝えています」を読み、あとで記録できても「伝えました」は読まない" do
+      start_scan
+      install_speech
+      page.execute_script(<<~JS)
+        const realFetch = window.fetch.bind(window)
+        window.fetch = (url, options) => new Promise((resolve) => setTimeout(() => resolve(realFetch(url, options)), 3000))
+      JS
+      send_tea
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(spoken_texts.count(speech("unsure", name: "おちゃ"))).to eq(1)
+      expect(spoken_texts).not_to include(speech("saved", name: "おちゃ"))
+    end
+
+    it "「はい」で決まった直後（送信中）に画面が隠れたら、戻って「確認できません」を出す時に「〇〇と伝えています…」を 1 回読む" do
+      start_scan
+      install_speech
+      page.execute_script(<<~JS)
+        const realFetch = window.fetch.bind(window)
+        window.fetch = (url, options) => new Promise((resolve) => setTimeout(() => resolve(realFetch(url, options)), 1500))
+      JS
+      send_tea
+      expect(page).to have_css("[data-scan-target='panel'][data-screens~='sending']:not([hidden])", wait: 5)
+      hide_page
+      sleep 0.3
+      show_page
+
+      expect(page).to have_content(t("unknown.title"), wait: 10)
+      unsure = speech("unsure", name: "おちゃ")
+      expect(page).to have_no_css("[data-scan-target='spokenFallback']", visible: true)
+      eventually_spoken { expect(spoken_texts.count(unsure)).to eq(1) }
+      sleep 2.5
+      expect(spoken_texts.count(unsure)).to eq(1)
+      expect(spoken_texts).not_to include(speech("saved", name: "おちゃ"))
+    end
+
+    it "完了表示から先頭へ戻る時、読んでいる「〇〇を伝えました」を先頭の名前で切らない。読み終わってから先頭を光らせて読む" do
+      start_scan
+      # 1 文字 200ms。「おちゃを伝えました」は 1.8 秒で、完了表示（1 秒）より長い
+      install_speech(ms_per_char: 200)
+      send_tea
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      saved = speech("saved", name: "おちゃ")
+      expect(page).to have_css(highlighted(tea.key), wait: 10)
+      expect(interrupted).not_to include(saved)
+      texts = spoken_texts
+      expect(texts.last(2)).to eq([ saved, "おちゃ" ])
+    end
+
+    it "「項目の読み上げ」を切にすると、名前と問いかけは読まないが、「伝えました」は読む。設定は端末に残さない" do
+      open_scan
+      install_speech
+      storage_before = page.evaluate_script("JSON.stringify([Object.keys(localStorage), Object.keys(sessionStorage), document.cookie])")
+      button = find_button(t("item_speech.label"))
+      expect(button["aria-pressed"]).to eq("true")
+      button.click
+      expect(find_button(t("item_speech.label"))["aria-pressed"]).to eq("false")
+      click_button t("start")
+      send_tea
+
+      expect(page).to have_content(t("done_html", name: "おちゃ"), wait: 10)
+      expect(spoken_texts).to eq([ speech("saved", name: "おちゃ") ])
+      storage_after = page.evaluate_script("JSON.stringify([Object.keys(localStorage), Object.keys(sessionStorage), document.cookie])")
+      expect(storage_after).to eq(storage_before)
+    end
+
+    it "スキャン中にも切にできる。切にすると、読んでいた声を止めて次へ進む" do
+      open_scan
+      install_speech(auto_end: false)
+      click_button t("start")
+      expect(page).to have_css(highlighted(tea.key))
+      cancels = page.evaluate_script("window.speechCancels")
+      find_button(t("item_speech.label")).click
+      expect(page.evaluate_script("window.speechCancels")).to be > cancels
+      expect(page).to have_css(highlighted(water.key), wait: 5)
+      expect(spoken_texts).to eq([ "おちゃ" ])
+    end
+
+    it "画面が隠れた・停止した時は、声をすぐ止める" do
+      open_scan
+      install_speech(auto_end: false)
+      click_button t("start")
+      expect(page).to have_css(highlighted(tea.key))
+      cancels = page.evaluate_script("window.speechCancels")
+      hide_page
+      expect(page.evaluate_script("window.speechCancels")).to be > cancels
+      show_page
+      expect(page).to have_css(highlighted(tea.key), wait: 5)
+
+      cancels = page.evaluate_script("window.speechCancels")
+      click_button t("stop")
+      expect(page.evaluate_script("window.speechCancels")).to be > cancels
+    end
+  end
+
+  describe "選んだ文の読み上げ（声が無い・失敗した時）" do
+    it "日本語の声が無い時は読まず、選んだ文を大きく出す。今までどおり進み、スキャンに戻ると消える" do
       start_scan(FAST_SETTINGS.merge(doneMs: 3000))
       install_speech(voices: [ { lang: "en-US", name: "English", localService: true } ])
       send_tea
@@ -774,13 +969,13 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       expect(spoken).to eq([])
     end
 
-    it "読み上げが拒まれた・失敗した時（utterance の error）は、選んだ文を大きく出す" do
+    it "読み上げが拒まれた・失敗した時（utterance の error）は、選んだ文を大きく出す。スキャンは止まらない" do
       start_scan(FAST_SETTINGS.merge(doneMs: 3000))
       install_speech(error: "not-allowed")
       send_tea
 
       expect(page).to have_css("[data-scan-target='spokenFallback']", text: "おちゃ", wait: 10)
-      expect(spoken.map { |utterance| utterance["text"] }).to eq(%w[おちゃ])
+      expect(spoken_texts).to include(speech("saved", name: "おちゃ"))
     end
 
     it "前の読み上げを止めた時の canceled・interrupted は失敗と数えず、大きく出さない" do
@@ -795,13 +990,13 @@ RSpec.describe "まばたきスキャン画面で選んで伝える", type: :sys
       end
     end
 
-    it "「いいえ」で取り消した時は読まない" do
+    it "「いいえ」で取り消した時は、「伝えました」も「伝えています」も読まない" do
       start_scan
       install_speech
       choose_tea
       select_when_highlighted("confirm:no")
       expect(page).to have_css(highlighted(tea.key), wait: 10)
-      expect(spoken).to eq([])
+      expect(spoken_texts).not_to include(speech("saved", name: "おちゃ"), speech("unsure", name: "おちゃ"))
     end
   end
 

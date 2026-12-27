@@ -1,10 +1,10 @@
 import { Controller } from "@hotwired/stimulus"
-import { CALIBRATION, CAMERA } from "../blink/config.js"
+import { CALIBRATION, CAMERA, speechLimitMs } from "../blink/config.js"
 import { calibrate, checkSavedCalibration, settingsFromCalibration, toSavedCalibration } from "../blink/calibration.js"
 import { toBlinkFrame } from "../blink/face_summary.js"
 import { createPractice } from "../blink/practice.js"
 import { timingSettings } from "../blink/scan_session.js"
-import { playSound, prepareSound, prepareSpeech, restoreSound, setSpeechHeard, speak } from "../blink/sound.js"
+import { playSound, prepareSound, prepareSpeech, restoreSound, setSpeechHeard, speak, speakAndWait, stopSpeech } from "../blink/sound.js"
 
 // まばたき入力のカメラ。カメラ・推論（module Worker）・撮る時の札付け・停止と再開・
 // 「音を確かめて開始」から調整・練習までの流れを受け持つ。
@@ -35,6 +35,13 @@ import { playSound, prepareSound, prepareSpeech, restoreSound, setSpeechHeard, s
 // 画面が隠れて戻った時は、介助者が止めていなければ取り直す。介助者が止めたカメラは、画面が戻っても再開しない。
 //
 // 映像・スコアは外へ送らない・残さない。端末に残すのは調整値（localStorage の CALIBRATION.storageKey）だけ。
+//
+// 声（sound.js の speak。端末の中の日本語の声だけ。読めない時は待たずに進む）:
+//   調整 … 「目を開けて、画面を見てください」「目を閉じてください」を必ず読み、読み終わってから合図の音を鳴らし、
+//          そのあとで測り始める（声が測る時間に重ならない。目を閉じている間は画面が見えないため）。測り終わったら「測り終わりました…」
+//   練習 … 段階が変わった時に説明を 1 回（練習の声の待ち intro・confirm、おしまいの時）。練習の項目・「いいえ」「はい」も光るたびに読む
+//          （practice の声の待ち。読み終わるまで次へ進まない）
+//   止める時（shutdown）は声も止める
 const ACTIVE_STEPS = ["loading", "previous", "calibrate", "practice", "running"]
 const SETUP_STEPS = ["sound", "loading", "previous", "calibrate", "practice"]
 const LOST_REASONS = ["ended", "loadFailed"]
@@ -50,7 +57,7 @@ export default class extends Controller {
     "calibrationStep", "calibrationError", "suggestedEye", "staleNote",
     "practiceStep", "practiceNote", "practiceHint", "practiceItem", "restartButton"
   ]
-  static values = { workerUrl: String, wasmBase: String, modelUrl: String, speechTrial: String, settings: Object }
+  static values = { workerUrl: String, wasmBase: String, modelUrl: String, speechTrial: String, settings: Object, speech: Object }
   static classes = ["highlight"]
 
   connect() {
@@ -398,6 +405,8 @@ export default class extends Controller {
     const alive = () => run === this.run && this.step === "calibrate"
     const collect = async (phase) => {
       this.showCalibration(phase)
+      await speakAndWait(this.speechText(phase))
+      if (!alive()) return null
       playSound("cue")
       await sleep(CALIBRATION.settleMs)
       if (!alive()) return null
@@ -414,6 +423,9 @@ export default class extends Controller {
     playSound("finish")
     this.measured = { openFrames, closedFrames }
     const result = calibrate({ openFrames, closedFrames, eye: "both" })
+    // 目を閉じている本人に「目を開けてください」を声で届ける。練習の説明で切らないよう、読み終わってから進む
+    await speakAndWait(this.speechText("calibrationDone"))
+    if (!alive()) return
     if (result.ok) return this.calibrated(result.calibration)
 
     this.calibrationError = result.reason === "insufficientFrames" ? "insufficientFrames" : "contrast"
@@ -444,20 +456,83 @@ export default class extends Controller {
       this.suggestedEye = null
       return this.showCalibration("failed")
     }
-    this.practice = createPractice(created.settings)
+    this.practice = createPractice({ ...created.settings, voice: true })
+    this.practiceVoiced = { hold: null, step: null, note: null }
     this.practiceClock = setInterval(() => this.practiced(this.practice.tick(performance.now())), TICK_MS)
     this.show("practice")
+    this.practiceVoice()
   }
 
   practiced({ holdReached }) {
     if (holdReached) playSound("pon")
     this.render()
+    this.practiceVoice()
+  }
+
+  // 練習の声。待ちが新しくできたら読み、読み終わり（読めない時はすぐ）を返す。おしまいになったら 1 回だけ読む
+  practiceVoice() {
+    const practice = this.practice
+    if (!practice) return
+    const { step, note } = practice.view()
+    if (step === "done") {
+      if (this.practiceVoiced.step !== "done") this.speakPractice(this.speechText("done"))
+      this.practiceVoiced.step = step
+      return
+    }
+    const hold = practice.hold()
+    if (!hold || hold.id === this.practiceVoiced.hold) return
+    // 時間切れで選ぶ練習へ戻った時は、そのことを名前の前に 1 回だけ読む
+    const noteText = note === "timeout" && this.practiceVoiced.note !== "timeout" ? this.speechText("timeoutNote") : ""
+    this.practiceVoiced = { hold: hold.id, step, note }
+    const text = [noteText, this.practiceHoldText(hold, note)].filter(Boolean).join(" ")
+    let turn = 0
+    turn = this.speakPractice(text, () => {
+      if (turn !== 0 && turn === this.practiceTurn && this.practice === practice) practice.voiceEnded(hold.id)
+    })
+    if (turn) practice.voiceStarted(hold.id, speechLimitMs(text))
+    else practice.voiceEnded(hold.id)
+  }
+
+  // やり方の説明（intro・confirm）は「項目の読み上げ」が切でも読む。光った「練習」「いいえ」「はい」の名前は、切なら読まない
+  practiceHoldText({ reason, key }, note) {
+    if (reason === "intro") return [note === "yes" ? this.speechText("yesNote") : "", this.speechText("select")].filter(Boolean).join(" ")
+    if (reason === "confirm") return this.speechText("cancel")
+    if (this.itemSpeech === false) return ""
+    if (key === "confirm:no") return this.speechText("no")
+    if (key === "confirm:yes") return this.speechText("yes")
+    return this.speechText("item")
+  }
+
+  // 読めたら回の番号、読めなければ 0 を返す
+  speakPractice(text, onEnd) {
+    const turn = (this.practiceTurn ?? 0) + 1
+    this.practiceTurn = turn
+    return text && speak(text, { onEnd }) ? turn : 0
+  }
+
+  speechText(name) {
+    try {
+      return this.speechValue[name] ?? ""
+    } catch {
+      return ""
+    }
+  }
+
+  // スキャンの「項目の読み上げ」の入・切（scan:itemSpeech）。切にした時に練習の名前を読んでいたら、止めて次へ進める
+  itemSpeechChanged({ detail }) {
+    this.itemSpeech = detail?.on !== false
+    const hold = this.practice?.hold()
+    if (this.itemSpeech || !hold || hold.reason !== "item") return
+    this.practiceTurn = (this.practiceTurn ?? 0) + 1
+    stopSpeech()
+    this.practice.voiceEnded(hold.id)
   }
 
   stopPractice() {
     clearInterval(this.practiceClock)
     this.practiceClock = null
     this.practice = null
+    this.practiceTurn = (this.practiceTurn ?? 0) + 1
   }
 
   readSettings() {
@@ -488,6 +563,7 @@ export default class extends Controller {
   shutdown() {
     this.run += 1
     this.stopPractice()
+    stopSpeech()
     this.collecting = null
     this.closeWorker()
     this.lastCapturedAt = undefined
