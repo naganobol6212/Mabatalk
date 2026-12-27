@@ -155,3 +155,29 @@ RSpec.describe "画面の表示", type: :request do
     end
   end
 end
+
+# 文字盤（あいうえお表）で作った文の扱い。機能を使えるようにする前に、先にポリシーへ書く（設計メモ 7.5）。
+# まだ入口が無いので、使い方の手順は書かず、データの扱いだけを「使った場合は」の形で書く
+RSpec.describe "文字盤（あいうえお表）のデータの扱い", type: :request do
+  it "プライバシーポリシーに、送る時・保存する時・保存しない時・AI に使わないことが書いてある" do
+    get privacy_policy_path
+
+    text = Nokogiri::HTML(response.body).text
+    expect(text).to include(
+      "文字盤（あいうえお表）",
+      "「伝える」で決めた文だけをサーバーへ送り",
+      "ログインしていない場合は、文をサーバーへ送らず、保存もしません",
+      "作っている途中の文は、画面を開いている間だけこの端末の中で持ち",
+      "AI による振り返りには使いません",
+      "光った行・文字の名前や、選んだ文字・作った文も"
+    )
+  end
+
+  it "使い方ガイドのデータの扱いに、文字盤で作った文の扱いの要点がある（使い方の手順は、入口ができてから書く）" do
+    get guide_path
+
+    text = Nokogiri::HTML(response.body).text
+    expect(text).to include("文字盤（あいうえお表）で作った文", "AI による振り返りには使いません")
+    expect(text).not_to include("文字盤で文を作るには")
+  end
+end
